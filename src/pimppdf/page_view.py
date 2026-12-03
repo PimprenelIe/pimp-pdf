@@ -16,6 +16,9 @@ ZOOM_STEPS = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 
               2.5, 3.0, 4.0, 5.0, 6.0, 8.0]
 
 
+HANDLE_FILL = Gdk.RGBA()
+HANDLE_FILL.parse("white")
+
 class PageWidget(Gtk.Widget):
     __gtype_name__ = "PimpPdfPage"
 
@@ -92,6 +95,11 @@ class PageWidget(Gtk.Widget):
             kind = item[2] if len(item) > 2 else "fill"
             if kind == "frame":
                 self._frame(snapshot, self.to_widget(r), rgba, 1.5)
+            elif kind == "handle":  # fixed-size square centred on a point
+                c = self.to_widget((r[0], r[1], r[0], r[1]))
+                box = Graphene.Rect().init(c.get_x() - 5, c.get_y() - 5, 10, 10)
+                snapshot.append_color(HANDLE_FILL, box)
+                self._frame(snapshot, box, rgba, 1.5)
             else:
                 snapshot.append_color(rgba, self.to_widget(r))
         if self.view.guides.get("show"):
@@ -216,6 +224,11 @@ class PageView(Gtk.ScrolledWindow):
                 page.index = i
                 if page.texture_xref != self.document.doc.page_xref(i):
                     page.texture = None  # another page now: don't show a stale image
+                elif page.texture is not None:
+                    rect = self.document.doc[i].rect  # rotated / cropped: shape changed
+                    tw, th = page.texture.get_width(), page.texture.get_height()
+                    if abs(tw / max(th, 1) - rect.width / max(rect.height, 1)) > 0.01:
+                        page.texture = None
                 page.queue_resize()
                 page.queue_draw()
             self._schedule_visible()

@@ -55,8 +55,23 @@ def create_annot(page: pymupdf.Page, spec: dict, nm: str) -> pymupdf.Annot:
         raise ValueError(f"Annotation inconnue : {kind}")
     doc = page.parent
     doc.xref_set_key(annot.xref, "NM", _str_obj(nm))
-    doc.xref_set_key(annot.xref, "PimpSpec", _str_obj(json.dumps(spec, ensure_ascii=True)))
+    # Page coordinates are relative to the CropBox: remember its origin so the
+    # spec stays valid after the page is cropped (see annot_spec).
+    origin = page.cropbox_position
+    stored = dict(spec, origin=[origin.x, origin.y])
+    doc.xref_set_key(annot.xref, "PimpSpec", _str_obj(json.dumps(stored, ensure_ascii=True)))
     return annot
+
+
+def shift_spec(spec: dict, dx: float, dy: float) -> dict:
+    """Spec translated by (dx, dy) (text box or highlight line rectangles)."""
+    out = dict(spec)
+    if "rect" in spec:
+        x0, y0, x1, y1 = spec["rect"]
+        out["rect"] = [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
+    if "rects" in spec:
+        out["rects"] = [[x0 + dx, y0 + dy, x1 + dx, y1 + dy] for x0, y0, x1, y1 in spec["rects"]]
+    return out
 
 
 def find_annot(page: pymupdf.Page, nm: str) -> pymupdf.Annot | None:
@@ -72,9 +87,14 @@ def annot_spec(page: pymupdf.Page, annot: pymupdf.Annot) -> dict | None:
     if kind != "string":
         return None
     try:
-        return json.loads(value)
+        spec = json.loads(value)
     except ValueError:
         return None
+    ox, oy = spec.pop("origin", (0.0, 0.0))
+    current = page.cropbox_position
+    if (ox, oy) != (current.x, current.y):  # cropped since creation
+        spec = shift_spec(spec, ox - current.x, oy - current.y)
+    return spec
 
 
 def app_annot_at(page: pymupdf.Page, point: pymupdf.Point, kinds=("text", "highlight")):
@@ -97,8 +117,7 @@ def text_spec(origin, text: str, style: dict) -> dict:
 
 
 def moved_spec(spec: dict, dx: float, dy: float) -> dict:
-    x0, y0, x1, y1 = spec["rect"]
-    return dict(spec, rect=[x0 + dx, y0 + dy, x1 + dx, y1 + dy])
+    return shift_spec(spec, dx, dy)
 
 
 class AddAnnot(Command):

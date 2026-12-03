@@ -25,13 +25,16 @@ SHORTCUTS = [
     ("Pages", [("<Control>z", "Annuler"), ("<Control><Shift>z", "Rétablir"),
                ("<Control>c", "Copier les pages sélectionnées"),
                ("<Control>v", "Coller (duplique) après la sélection"),
-               ("Delete", "Supprimer les pages sélectionnées"), ("F9", "Afficher/masquer les vignettes")]),
+               ("Delete", "Supprimer les pages sélectionnées"),
+               ("<Control>l", "Pivoter à gauche"), ("<Control>r", "Pivoter à droite"),
+               ("F9", "Afficher/masquer les vignettes")]),
     ("Affichage", [("<Control>plus", "Zoom avant"), ("<Control>minus", "Zoom arrière"),
                    ("<Control>0", "Taille réelle"), ("<Control>1", "Ajuster à la largeur"),
                    ("<Control>2", "Page entière")]),
     ("Outils", [("Escape", "Revenir à l'outil de sélection"),
                 ("<Control><Shift>m", "Transcrire en Markdown"),
-                ("<Control>Return", "Valider un texte ajouté")]),
+                ("<Control>Return", "Valider un texte ajouté"),
+                ("Return", "Recadrer (outil Recadrer)")]),
 ]
 
 
@@ -43,6 +46,7 @@ class PimpPdfApplication(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         self._load_css()
+        self._load_icons()
         for name, cb in (("new-window", lambda: self.new_window().present()),
                          ("about", self._about), ("shortcuts", self._shortcuts),
                          ("quit", self._quit)):
@@ -61,9 +65,17 @@ class PimpPdfApplication(Adw.Application):
             "win.zoom-fit-width": ["<Control>1"], "win.zoom-fit-page": ["<Control>2"],
             "win.toggle-sidebar": ["F9"],
             "win.transcribe": ["<Control><Shift>m"],
+            "win.rotate-left": ["<Control>l"], "win.rotate-right": ["<Control>r"],
         }
         for action, keys in accels.items():
             self.set_accels_for_action(action, keys)
+
+    def _load_icons(self):
+        """Icons shipped with the app (not every theme has a crop icon)."""
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.IconTheme.get_for_display(display).add_search_path(
+                os.path.join(os.path.dirname(__file__), "icons"))
 
     def _load_css(self):
         provider = Gtk.CssProvider()

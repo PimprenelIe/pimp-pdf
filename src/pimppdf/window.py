@@ -8,16 +8,17 @@ import os
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from . import APP_NAME, clipboard, debug
-from .commands import DeletePages, InsertPages
+from .commands import DeletePages, InsertPages, RotatePages
 from .compress_dialog import CompressDialog
 from .document import PdfDocument
 from .footer import Footer
 from .page_view import PageView
+from .crop import CropBar, CropController
 from .printing import print_document
 from .ruler import CmRuler
 from .production import GrayscaleDialog, MarksDialog, PreflightDialog, TranscribePanel
 from .thumbnails import ThumbnailSidebar
-from .tools import HIGHLIGHT, SELECT, TEXT, TextStyleBar, ToolController, _swatch, color_menu
+from .tools import CROP, HIGHLIGHT, SELECT, TEXT, TextStyleBar, ToolController, _swatch, color_menu
 
 DEFAULT_ZOOM = 1.25  # zoom applied when a document is opened
 
@@ -98,7 +99,8 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         for tool, icon, label, tip in (
                 (SELECT, "edit-select-symbolic", "Sélection", "Sélection et formulaires (Échap)"),
                 (TEXT, "insert-text-symbolic", "Texte", "Ajouter du texte"),
-                (HIGHLIGHT, "format-text-underline-symbolic", "Surligner", "Surligner du texte")):
+                (HIGHLIGHT, "format-text-underline-symbolic", "Surligner", "Surligner du texte"),
+                (CROP, "pimppdf-crop-symbolic", "Recadrer", "Recadrer la page (zone visible)")):
             button = strip_button(icon, label, tip, toggle=True)
             button.set_group(group)
             group = group or button
@@ -109,6 +111,13 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.color_button = Gtk.MenuButton(tooltip_text="Couleur du surlignage", css_classes=["flat"])
         tools.append(self.color_button)
         self.tool_strip.append(tools)
+
+        rotate = Gtk.Box(css_classes=["linked"])
+        for icon, tip, action in (("object-rotate-left-symbolic", "Pivoter à gauche (Ctrl+L)", "win.rotate-left"),
+                                  ("object-rotate-right-symbolic", "Pivoter à droite (Ctrl+R)", "win.rotate-right")):
+            rotate.append(Gtk.Button(icon_name=icon, tooltip_text=tip, action_name=action,
+                                     css_classes=["flat"]))
+        self.tool_strip.append(rotate)
 
         self.tool_strip.append(Gtk.Box(hexpand=True))
 
@@ -133,6 +142,8 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.view.connect("zoom-changed", lambda _v, z: self.zoom_button.set_label(f"{round(z * 100)} %"))
         self.ruler = CmRuler(self.view)
         self.tools = ToolController(self)
+        self.crop = CropController(self)
+        self.crop_bar = CropBar(self.crop)
         self.view.tool_controller = self.tools
         self.text_bar = TextStyleBar(self.tools)
         self.view.connect("zoom-changed", lambda *_: self.tools.editor and self.tools.editor.apply_style())
@@ -185,6 +196,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         toolbar.add_top_bar(header)
         toolbar.add_top_bar(self.tool_strip)
         toolbar.add_top_bar(self.text_bar)
+        toolbar.add_top_bar(self.crop_bar)
         toolbar.set_content(self.stack)
         toolbar.add_bottom_bar(self.footer)
         self.footer.set_visible(False)
@@ -236,6 +248,8 @@ class PimpPdfWindow(Adw.ApplicationWindow):
             self.tools.editor.close()
             self.tools.editor = None
         self.tools.selected = self.tools.text_selection = None
+        if self.tools.tool == CROP:
+            self.tool_buttons[SELECT].set_active(True)
         self.document = document
         if document:
             document.connect(self._on_document_changed)
@@ -311,8 +325,10 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         has = d is not None
         for name in ("save", "save-as", "print", "compress", "zoom-in", "zoom-out", "zoom-reset",
                      "zoom-fit-width", "zoom-fit-page", "copy", "paste", "delete",
-                     "transcribe", "grayscale", "preflight", "marks", "show-guides", "tool"):
+                     "transcribe", "grayscale", "preflight", "marks", "show-guides", "tool",
+                     "rotate-left", "rotate-right"):
             self.lookup_action(name).set_enabled(has)
+        self._update_crop_action()
         self.lookup_action("undo").set_enabled(has and d.history.can_undo)
         self.lookup_action("redo").set_enabled(has and d.history.can_redo)
 
@@ -341,6 +357,9 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self._add("compress", self.compress)
         self._add("close", self.close)
         self._add("transcribe", self.toggle_transcription)
+        self._add("rotate-left", lambda: self.rotate_pages(-90))
+        self._add("rotate-right", lambda: self.rotate_pages(90))
+        self._add("crop-apply", lambda: self.crop.apply(self.crop_bar.scope.get_selected()))
         self._add("grayscale", lambda: GrayscaleDialog(self).present(self))
         self._add("preflight", lambda: PreflightDialog(self).present(self))
         self._add("marks", lambda: MarksDialog(self).present(self))
@@ -359,6 +378,13 @@ class PimpPdfWindow(Adw.ApplicationWindow):
     def _on_tool_toggled(self, button, tool) -> None:
         if button.get_active() and hasattr(self, "tools"):
             self.tools.set_tool(tool)
+            self._update_crop_action()
+
+    def _update_crop_action(self) -> None:
+        # Enter only means “crop” with the crop tool; elsewhere the key passes through
+        action = self.lookup_action("crop-apply")
+        if action is not None:
+            action.set_enabled(self.document is not None and self.tools.tool == CROP)
 
     def _on_highlight_color(self, rgb) -> None:
         self.color_button.set_child(_swatch(rgb))
@@ -372,6 +398,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
                               ("<Control>y", "win.redo"), ("<Control>c", "win.copy"),
                               ("<Control>v", "win.paste"), ("Delete", "win.delete"),
                               ("Escape", "win.tool"),
+                              ("Return", "win.crop-apply"), ("KP_Enter", "win.crop-apply"),
                               ("KP_Delete", "win.delete")):
             controller.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(accel),
                                                      Gtk.NamedAction.new(action)))
@@ -491,6 +518,11 @@ class PimpPdfWindow(Adw.ApplicationWindow):
             self.sidebar.select_pages(list(range(at, at + command.count)))
             self.view.scroll_to_page(at)
         clipboard.read_clipboard_pages(self.get_clipboard(), got)
+
+    def rotate_pages(self, delta: int) -> None:
+        pages = self._target_pages()
+        if pages:
+            self.run_command(RotatePages(pages, delta))
 
     def delete_pages(self) -> None:
         if self.tools.delete_selected():

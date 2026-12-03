@@ -22,7 +22,7 @@ from gi.repository import Gdk, GLib, Graphene, Gtk
 from .annotations import (FONTS, PADDING, AddAnnot, DeleteAnnot, EditAnnot, SetFieldValue,
                           app_annot_at, moved_spec, text_spec, widget_at, widget_value)
 
-SELECT, TEXT, HIGHLIGHT = "select", "text", "highlight"
+SELECT, TEXT, HIGHLIGHT, CROP = "select", "text", "highlight", "crop"
 
 HIGHLIGHT_COLORS = {
     "Jaune": (1.0, 0.92, 0.23),
@@ -183,10 +183,20 @@ class ToolController:
     def set_tool(self, tool: str) -> None:
         if self.editor and tool != TEXT:
             self.finish_editing()
-        self.tool = tool
+        crop = getattr(self.window, "crop", None)
+        if crop is not None and self.tool == CROP and tool != CROP:
+            crop.deactivate()
+        previous, self.tool = self.tool, tool
         self._drag = None
         if tool != SELECT:
             self.clear_text_selection()
+        if tool == CROP:
+            self.selected = None
+            if crop is not None and previous != CROP:
+                crop.activate()
+        crop_bar = getattr(self.window, "crop_bar", None)
+        if crop_bar is not None:
+            crop_bar.set_reveal_child(tool == CROP)
         self._refresh_overlays()
         self._notify()
 
@@ -211,10 +221,14 @@ class ToolController:
             self.selected = None
         if self.text_selection and self.text_selection[0] >= self.document.page_count:
             self.text_selection = None
+        if self.tool == CROP:
+            self.window.crop.document_changed()
         self._refresh_overlays()
         self._notify()
 
     def escape(self) -> bool:
+        if self.tool == CROP:
+            return self.window.crop.escape()
         if self.editor:
             self.finish_editing()
             return True
@@ -242,8 +256,14 @@ class ToolController:
         if ghost:
             index, rect, rgba, kind = ghost
             items.setdefault(index, []).append((rect, rgba, kind))
+        if self.tool == CROP:
+            for index, extra in self.window.crop.overlay_items().items():
+                items.setdefault(index, []).extend(extra)
         for index in pages | set(items):
             self.view.set_overlay(index, items.get(index))
+
+    def refresh_overlays(self) -> None:
+        self._refresh_overlays()
 
     # ---- dispatch ---------------------------------------------------------------
     def event(self, kind, page_widget, x, y, n_press, gesture):
@@ -253,6 +273,9 @@ class ToolController:
         er = page_widget.editor_rect()
         if er is not None and er.contains_point(Graphene.Point().init(x, y)):
             return  # the inline editor handles its own events
+        if self.tool == CROP:
+            self.window.crop.event(kind, page_widget, x, y, gesture)
+            return
         if kind == "motion":
             self._update_cursor(page_widget, page, point)
             return
