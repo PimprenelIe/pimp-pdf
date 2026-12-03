@@ -1,0 +1,9 @@
+#!@PYTHON@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+import sys
+
+sys.path.insert(1, '@MODULEDIR@')
+
+if __name__ == '__main__':
+    from pimppdf.main import run
+    sys.exit(run(sys.argv))

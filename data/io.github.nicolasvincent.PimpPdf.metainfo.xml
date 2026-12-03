@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.nicolasvincent.PimpPdf</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>Pimp Pdf</name>
+  <summary>Lire, réorganiser et préparer vos PDF</summary>
+  <developer id="io.github.nicolasvincent">
+    <name>Nicolas VINCENT</name>
+  </developer>
+  <update_contact>nicolas.vincent@ensem.org</update_contact>
+  <description>
+    <p>Pimp Pdf est un lecteur PDF pour GNOME qui permet de réorganiser les pages par glisser-déposer,
+    de copier des pages d’un document à l’autre, de les renommer, de réduire la taille du fichier et d’imprimer.</p>
+    <ul>
+      <li>Vignettes renommables, réorganisation et copie entre fenêtres par glisser-déposer</li>
+      <li>Copier/coller et suppression de pages, annulation complète</li>
+      <li>Réduction de la qualité des images avec estimation de la taille</li>
+      <li>Informations sur la page, règle en centimètres</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.nicolasvincent.PimpPdf.desktop</launchable>
+  <provides><binary>pimp-pdf</binary></provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-03">
+      <description><p>Première version : lecture, réorganisation, compression, impression.</p></description>
+    </release>
+  </releases>
+</component>

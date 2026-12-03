@@ -1,0 +1,16 @@
+Source: pimp-pdf
+Section: graphics
+Priority: optional
+Maintainer: Nicolas VINCENT <nicolas.vincent@ensem.org>
+Build-Depends: debhelper-compat (= 13), meson, python3, desktop-file-utils, appstream
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: pimp-pdf
+Architecture: all
+Depends: ${misc:Depends}, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.8), python3-pymupdf (>= 1.24.13), python3-pikepdf
+Recommends: ghostscript
+Description: lecteur et éditeur de PDF pour GNOME
+ Pimp Pdf lit les PDF, permet de réorganiser, copier, dupliquer, renommer
+ et supprimer des pages par glisser-déposer, de réduire la taille du fichier
+ et d'imprimer, avec annulation complète.

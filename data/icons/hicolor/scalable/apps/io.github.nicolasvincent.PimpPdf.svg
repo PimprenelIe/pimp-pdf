@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <rect x="30" y="14" width="68" height="90" rx="6" fill="#deddda"/>
+  <rect x="22" y="22" width="68" height="90" rx="6" fill="#ffffff" stroke="#c0bfbc" stroke-width="2"/>
+  <rect x="32" y="36" width="40" height="5" rx="2.5" fill="#9a9996"/>
+  <rect x="32" y="48" width="48" height="4" rx="2" fill="#c0bfbc"/>
+  <rect x="32" y="58" width="44" height="4" rx="2" fill="#c0bfbc"/>
+  <rect x="32" y="68" width="48" height="4" rx="2" fill="#c0bfbc"/>
+  <circle cx="92" cy="96" r="24" fill="#e01b24"/>
+  <text x="92" y="104" font-family="Cantarell, sans-serif" font-size="20" font-weight="bold" fill="#fff" text-anchor="middle">PDF</text>
+</svg>

@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+.page-view { background-color: alpha(currentColor, 0.06); }
+.pdf-page { box-shadow: 0 1px 4px alpha(black, 0.25); }
+.thumb-image { box-shadow: 0 1px 3px alpha(black, 0.3); }
+.thumb-name { font-size: 0.85em; }
+.thumb-sidebar row { border-radius: 8px; border-top: 2px solid transparent; border-bottom: 2px solid transparent; }
+.thumb-sidebar row.drop-before { border-top-color: @accent_color; }
+.thumb-sidebar row.drop-after { border-bottom-color: @accent_color; }
+.status-footer { font-size: 0.8em; padding: 2px 10px; min-height: 26px; }
+.status-footer button { min-height: 20px; min-width: 20px; padding: 2px; }
+.cm-ruler { background-color: alpha(currentColor, 0.03); border-top: 1px solid alpha(currentColor, 0.08); }

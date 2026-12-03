@@ -1,0 +1,5 @@
+pimp-pdf (0.1.0-1) unstable; urgency=medium
+
+  * Première version : lecture, réorganisation, compression, impression.
+
+ -- Nicolas VINCENT <nicolas.vincent@ensem.org>  Thu, 03 Dec 2026 12:00:00 +0100

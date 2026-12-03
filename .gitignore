@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+/build/
+/_build/
+/.flatpak-builder/
+/repo/
+/debian/pimp-pdf/
+/debian/.debhelper/
+/debian/files
+/debian/*.substvars
+/debian/*.log
+/obj-*/
+.pytest_cache/
+/.idea/

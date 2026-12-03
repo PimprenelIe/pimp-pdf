@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Pimp Pdf
+GenericName=Lecteur et éditeur de PDF
+Comment=Lire, réorganiser, compresser et imprimer des PDF
+Exec=pimp-pdf %U
+Icon=io.github.nicolasvincent.PimpPdf
+Terminal=false
+Categories=Office;Viewer;GTK;GNOME;
+MimeType=application/pdf;
+Keywords=pdf;pages;viewer;merge;compress;réorganiser;fusionner;
+StartupNotify=true
+DBusActivatable=false
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=Nouvelle fenêtre
+Exec=pimp-pdf
