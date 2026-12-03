@@ -7,7 +7,7 @@ import os
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from . import APP_NAME, clipboard
+from . import APP_NAME, clipboard, debug
 from .commands import DeletePages, InsertPages
 from .compress_dialog import CompressDialog
 from .document import PdfDocument
@@ -328,6 +328,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         pages = self._target_pages()
         if not pages:
             return
+        debug.log("copy", pages)
         data = self.document.extract_pages(pages)
         clipboard.copy_pages(self.get_clipboard(), data)
         self.toast(f"{len(pages)} page(s) copiée(s)")
@@ -343,6 +344,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
                 return
             command = InsertPages(at, data)
             self.run_command(command)
+            debug.log("paste at", at, "pages", command.count)
             self.sidebar.select_pages(list(range(at, at + command.count)))
             self.view.scroll_to_page(at)
         clipboard.read_clipboard_pages(self.get_clipboard(), got)
@@ -354,6 +356,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         if len(pages) >= self.document.page_count:
             self.toast("Impossible de supprimer toutes les pages")
             return
+        debug.log("delete", pages)
         self.run_command(DeletePages(pages))
         nxt = min(pages[0], self.document.page_count - 1)
         self.sidebar.select_pages([nxt])

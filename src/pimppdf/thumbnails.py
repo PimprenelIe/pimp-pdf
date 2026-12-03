@@ -7,7 +7,7 @@ from typing import Callable
 
 from gi.repository import Gdk, GLib, GObject, Graphene, Gtk
 
-from . import clipboard
+from . import clipboard, debug
 from .commands import InsertPages, MovePages, RenamePage
 from .document import PdfDocument
 from .render import Renderer
@@ -76,6 +76,12 @@ class ThumbRow(Gtk.ListBoxRow):
         self.entry.add_controller(focus)
         self._editing = False
 
+        click = Gtk.GestureClick.new()
+        click.set_button(Gdk.BUTTON_PRIMARY)
+        click.connect("pressed", lambda g, n, _x, _y: sidebar._on_row_pressed(self, g, n))
+        click.connect("released", lambda g, n, _x, _y: sidebar._on_row_released(self, n))
+        self.add_controller(click)
+
         drag = Gtk.DragSource.new()
         drag.set_actions(Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
         drag.connect("prepare", sidebar._on_drag_prepare, self)
@@ -130,11 +136,17 @@ class ThumbnailSidebar(Gtk.ScrolledWindow):
         self._run_command = run_command
         self.rows: list[ThumbRow] = []
         self._drop_row: ThumbRow | None = None
-        self._syncing = False
+        # Selection is managed here, not by GtkListBox: in MULTIPLE mode with
+        # single-click activation GtkListBox *adds* every clicked row to the
+        # selection, which made copy/delete/drag act on stale pages.
+        self.selection: set[int] = set()
+        self._anchor: int | None = None
+        self._pending_single: int | None = None
+        self._current: int | None = None
 
-        self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.MULTIPLE)
+        self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.listbox.add_css_class("navigation-sidebar")
-        self.listbox.set_activate_on_single_click(True)
+        self.listbox.set_activate_on_single_click(False)
         self.listbox.connect("row-activated", self._on_row_activated)
         self.set_child(self.listbox)
 
@@ -174,11 +186,9 @@ class ThumbnailSidebar(Gtk.ScrolledWindow):
             self.listbox.append(row)
             self.renderer.request(i, THUMB_WIDTH / max(self.document.doc[i].rect.width, 1)
                                   * self.get_scale_factor(), self._on_rendered)
-        self._syncing = True
-        for i in select:
-            if 0 <= i < len(self.rows):
-                self.listbox.select_row(self.rows[i])
-        self._syncing = False
+        self.select_pages(select)
+        if self._current is not None:
+            self.show_page(self._current)
         GLib.idle_add(lambda: vadj.set_value(scroll) and False)
 
     def _on_rendered(self, index: int, texture: Gdk.Texture) -> None:
@@ -186,23 +196,63 @@ class ThumbnailSidebar(Gtk.ScrolledWindow):
             self.rows[index].image.texture = texture
             self.rows[index].image.queue_draw()
 
+    # ---- selection ------------------------------------------------------
     def selected_indices(self) -> list[int]:
-        return sorted(row.get_index() for row in self.listbox.get_selected_rows())
+        return sorted(i for i in self.selection if 0 <= i < len(self.rows))
 
-    def select_pages(self, indices: list[int]) -> None:
-        self.listbox.unselect_all()
-        for i in indices:
-            if 0 <= i < len(self.rows):
-                self.listbox.select_row(self.rows[i])
+    def select_pages(self, indices) -> None:
+        self.selection = {i for i in indices if 0 <= i < len(self.rows)}
+        if self.selection:
+            self._anchor = min(self.selection)
+        for row in self.rows:
+            if row.index in self.selection:
+                row.add_css_class("thumb-selected")
+            else:
+                row.remove_css_class("thumb-selected")
+        debug.log("selection", self.selected_indices())
+
+    def _on_row_pressed(self, row: ThumbRow, gesture: Gtk.GestureClick, n_press: int) -> None:
+        if n_press != 1 or row._editing:
+            return
+        state = gesture.get_current_event_state()
+        i = row.index
+        self._pending_single = None
+        if state & Gdk.ModifierType.CONTROL_MASK:
+            self.select_pages(self.selection ^ {i})
+            self._anchor = i
+        elif state & Gdk.ModifierType.SHIFT_MASK and self._anchor is not None:
+            lo, hi = sorted((self._anchor, i))
+            anchor = self._anchor
+            self.select_pages(range(lo, hi + 1))
+            self._anchor = anchor
+        elif i in self.selection and len(self.selection) > 1:
+            # Keep the multi-selection so it can be dragged; collapse on release.
+            self._pending_single = i
+        else:
+            self.select_pages([i])
+            self.emit("page-activated", i)
+        row.grab_focus()  # so Delete / Ctrl+C / Ctrl+V reach the window shortcuts
+
+    def _on_row_released(self, row: ThumbRow, _n_press: int) -> None:
+        if self._pending_single == row.index:
+            self._pending_single = None
+            self.select_pages([row.index])
+            self.emit("page-activated", row.index)
 
     def show_page(self, index: int) -> None:
-        """Follow the page view: select + scroll to the current page (unless multi-selecting)."""
-        if not (0 <= index < len(self.rows)) or len(self.selected_indices()) > 1:
+        """Follow the page view: mark the current page and keep it visible.
+
+        The selection is deliberately left alone: it only changes on user clicks
+        and page operations, so Delete / Ctrl+C always act on what was clicked.
+        """
+        self._current = index
+        if not (0 <= index < len(self.rows)):
             return
-        self._syncing = True
-        self.listbox.unselect_all()
-        self.listbox.select_row(self.rows[index])
-        self._syncing = False
+        for row in self.rows:
+            if row.index == index:
+                row.add_css_class("thumb-current")
+            else:
+                row.remove_css_class("thumb-current")
         ok, bounds = self.rows[index].compute_bounds(self.listbox)
         if ok:
             vadj = self.get_vadjustment()
@@ -211,17 +261,19 @@ class ThumbnailSidebar(Gtk.ScrolledWindow):
                 vadj.set_value(y0 - 8)
 
     def _on_row_activated(self, _listbox, row):
-        if not self._syncing:
-            self.emit("page-activated", row.get_index())
+        # Keyboard activation (Enter / Space on a focused thumbnail)
+        self.select_pages([row.index])
+        self.emit("page-activated", row.index)
 
     # ---- drag source ----------------------------------------------------
     def _on_drag_prepare(self, _source, _x, _y, row: ThumbRow):
         if row._editing:
             return None
-        if not row.is_selected():
-            self.listbox.unselect_all()
-            self.listbox.select_row(row)
+        self._pending_single = None
+        if row.index not in self.selection:
+            self.select_pages([row.index])
         indices = self.selected_indices()
+        debug.log("drag prepare", indices)
         data = self.document.extract_pages(indices)
         clipboard.current_drag = clipboard.LocalDrag(self.document.id, indices, data)
         return clipboard.pages_provider(data)
@@ -271,6 +323,7 @@ class ThumbnailSidebar(Gtk.ScrolledWindow):
             return False
         index, _row, _after = self._insertion_index(y)
         action = self._drop_action(drop)
+        debug.log("drop at", index, "action", action, "local", clipboard.current_drag)
         local = clipboard.current_drag if drop.get_drag() else None
         formats = drop.get_formats()
 
@@ -321,7 +374,8 @@ class ThumbnailSidebar(Gtk.ScrolledWindow):
         lo, hi = min(indices), max(indices)
         contiguous = hi - lo + 1 == len(indices)
         if contiguous and lo <= target <= hi + 1:
-            return  # dropped onto itself
+            debug.log("move ignored (dropped onto itself)", indices, target)
+            return
         command = MovePages(indices, target)
         self.run(command)
         self.select_pages(command.new_positions())
