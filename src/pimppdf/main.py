@@ -114,7 +114,9 @@ class PimpPdfApplication(Adw.Application):
                                 developers=["Nicolas VINCENT <nicolas.vincent@ensem.org>"],
                                 copyright="© 2026 Nicolas VINCENT",
                                 license_type=Gtk.License.AGPL_3_0,
-                                comments="Lire, réorganiser et préparer vos PDF.")
+                                comments="Lire, réorganiser et préparer vos PDF.",
+                                website="https://github.com/PimprenelIe/pimp-pdf",
+                                issue_url="https://github.com/PimprenelIe/pimp-pdf/issues")
         about.present(self.get_active_window())
 
     def _shortcuts(self):

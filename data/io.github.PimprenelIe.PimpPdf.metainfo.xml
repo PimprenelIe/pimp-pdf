@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.nicolasvincent.PimpPdf</id>
+  <id>io.github.PimprenelIe.PimpPdf</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>AGPL-3.0-or-later</project_license>
   <name>Pimp Pdf</name>
   <summary>Lire, réorganiser et préparer vos PDF</summary>
-  <developer id="io.github.nicolasvincent">
+  <developer id="io.github.pimprenelie">
     <name>Nicolas VINCENT</name>
   </developer>
   <update_contact>nicolas.vincent@ensem.org</update_contact>
@@ -14,12 +14,19 @@
     de copier des pages d’un document à l’autre, de les renommer, de réduire la taille du fichier et d’imprimer.</p>
     <ul>
       <li>Vignettes renommables, réorganisation et copie entre fenêtres par glisser-déposer</li>
-      <li>Copier/coller et suppression de pages, annulation complète</li>
+      <li>Copier/coller, suppression, pivot et recadrage de pages, annulation complète</li>
+      <li>Formulaires, ajout de texte et surlignage</li>
+      <li>Transcription en Markdown, corrections réappliquées au PDF</li>
+      <li>Signatures manuscrites et signature numérique (PAdES)</li>
+      <li>Noir et blanc, préparation pour l’imprimeur (CMJN, fond perdu, mires)</li>
+      <li>Calque SVG pour contrôler une mise en page ou un tracé de découpe</li>
       <li>Réduction de la qualité des images avec estimation de la taille</li>
-      <li>Informations sur la page, règle en centimètres</li>
     </ul>
   </description>
-  <launchable type="desktop-id">io.github.nicolasvincent.PimpPdf.desktop</launchable>
+  <url type="homepage">https://github.com/PimprenelIe/pimp-pdf</url>
+  <url type="bugtracker">https://github.com/PimprenelIe/pimp-pdf/issues</url>
+  <url type="vcs-browser">https://github.com/PimprenelIe/pimp-pdf</url>
+  <launchable type="desktop-id">io.github.PimprenelIe.PimpPdf.desktop</launchable>
   <provides><binary>pimp-pdf</binary></provides>
   <content_rating type="oars-1.1"/>
   <releases>

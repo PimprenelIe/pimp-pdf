@@ -4,7 +4,7 @@ project('pimp-pdf',
   meson_version: '>= 1.0.0',
 )
 
-app_id = 'io.github.nicolasvincent.PimpPdf'
+app_id = 'io.github.PimprenelIe.PimpPdf'
 
 python = import('python')
 py = python.find_installation('python3')

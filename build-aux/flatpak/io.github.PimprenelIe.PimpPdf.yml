@@ -1,0 +1,46 @@
+id: io.github.PimprenelIe.PimpPdf
+runtime: org.gnome.Platform
+runtime-version: '51'        # Python 3.14, PyGObject, GTK 4, libadwaita, Liberation & TeX Gyre fonts
+sdk: org.gnome.Sdk
+command: pimp-pdf
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=cups              # direct PDF printing (Gtk.PrintUnixDialog)
+  - --filesystem=home          # open/save PDFs next to the originals, drag & drop of paths
+  - --filesystem=host-os:ro    # the system's CMYK ICC profiles (/run/host/usr/share/color/icc)
+  - --share=network            # time-stamping (TSA) and certificate checks when signing
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/man
+  - /share/doc
+  - '*.a'
+modules:
+  # Ghostscript: black & white, CMYK conversion, outlining fonts (prepress.py)
+  - name: ghostscript
+    buildsystem: autotools
+    config-opts:
+      - --disable-cups
+      - --disable-gtk
+      - --without-x
+      - --without-tesseract      # no OCR needed: much smaller and faster build
+    cleanup:
+      - /share/ghostscript/*/examples
+      - /share/ghostscript/*/doc
+    sources:
+      - type: archive
+        url: https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10060/ghostscript-10.06.0.tar.xz
+        sha256: 64352648c2c081c8a9fb1a12dc1965e01ead7c57f58b72d1b54f6ef1cef3c561
+
+  # PyMuPDF, pikepdf, numpy, cryptography, pyHanko and their dependencies (wheels)
+  # Regenerate with: python3 build-aux/flatpak/gen-python-deps.py > build-aux/flatpak/python3-requirements.json
+  - python3-requirements.json
+
+  - name: pimp-pdf
+    buildsystem: meson
+    sources:
+      - type: dir
+        path: ../..

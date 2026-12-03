@@ -17,7 +17,11 @@ Certification numérique (signature PAdES) : nécessite pyHanko, absent des dép
 ## Paquets
 
 - Debian/Ubuntu : `dpkg-buildpackage -us -uc -b` puis `sudo apt install ../pimp-pdf_*.deb`
-- Flatpak : générer `build-aux/flatpak/python3-requirements.json` avec `flatpak-pip-generator`, puis
-  `flatpak-builder --user --install build-flatpak build-aux/flatpak/io.github.nicolasvincent.PimpPdf.yml`
+- Flatpak (runtime GNOME 51) : `flatpak-builder --user --install --install-deps-from=flathub --force-clean build-flatpak build-aux/flatpak/io.github.PimprenelIe.PimpPdf.yml`
+  - Ghostscript est compilé dans le Flatpak ; les modules Python sont des wheels listés dans
+    `build-aux/flatpak/python3-requirements.json`, à régénérer après un changement de version :
+    `python3 build-aux/flatpak/gen-python-deps.py > build-aux/flatpak/python3-requirements.json`
+  - Les profils CMJN du système sont lus en lecture seule (`--filesystem=host-os:ro`) ;
+    on peut aussi en déposer dans `~/.local/share/color/icc`.
 
 Licence : AGPL-3.0-or-later — © 2026 Nicolas VINCENT

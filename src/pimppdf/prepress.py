@@ -26,7 +26,9 @@ import pymupdf
 
 MM = 72 / 25.4
 PROFILE_DIRS = ["/usr/share/color/icc", "/usr/local/share/color/icc",
-                os.path.expanduser("~/.local/share/color/icc"), "/app/share/color/icc"]
+                os.path.expanduser("~/.local/share/color/icc"), "/app/share/color/icc",
+                # Flatpak: the host system's profiles (finish-arg --filesystem=host-os:ro)
+                "/run/host/usr/share/color/icc"]
 
 
 # ---- Ghostscript -------------------------------------------------------------
@@ -62,7 +64,8 @@ def cmyk_profiles() -> list[tuple[str, str]]:
             if any(k in upper for k in ("FOGRA", "GRACOL", "SWOP", "IFRA", "PSO", "ISOCOATED",
                                         "COATED", "UNCOATED", "SNAP", "CMYK")):
                 found.setdefault(os.path.splitext(name)[0].replace("_", " "), path)
-    gs_dir = glob.glob("/usr/share/ghostscript/*/iccprofiles/default_cmyk.icc")
+    gs_dir = (glob.glob("/usr/share/ghostscript/*/iccprofiles/default_cmyk.icc")
+              or glob.glob("/app/share/ghostscript/*/iccprofiles/default_cmyk.icc"))
     if gs_dir:
         found.setdefault("Ghostscript CMYK par défaut", gs_dir[0])
     order = lambda item: (0 if "FOGRA39" in item[0].upper() else 1, item[0])  # noqa: E731
