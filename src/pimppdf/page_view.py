@@ -19,7 +19,9 @@ class PageWidget(Gtk.Widget):
     __gtype_name__ = "PimpPdfPage"
 
     def __init__(self, view: "PageView", index: int):
-        super().__init__()
+        # Centered at its own size: pages of different widths share one column,
+        # and a FILL alignment would stretch narrower pages to the widest one.
+        super().__init__(halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
         self.view = view
         self.index = index
         self.texture: Gdk.Texture | None = None
