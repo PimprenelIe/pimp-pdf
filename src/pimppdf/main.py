@@ -29,6 +29,9 @@ SHORTCUTS = [
     ("Affichage", [("<Control>plus", "Zoom avant"), ("<Control>minus", "Zoom arrière"),
                    ("<Control>0", "Taille réelle"), ("<Control>1", "Ajuster à la largeur"),
                    ("<Control>2", "Page entière")]),
+    ("Outils", [("Escape", "Revenir à l'outil de sélection"),
+                ("<Control><Shift>m", "Transcrire en Markdown"),
+                ("<Control>Return", "Valider un texte ajouté")]),
 ]
 
 
@@ -57,6 +60,7 @@ class PimpPdfApplication(Adw.Application):
             "win.zoom-reset": ["<Control>0", "<Control>KP_0"],
             "win.zoom-fit-width": ["<Control>1"], "win.zoom-fit-page": ["<Control>2"],
             "win.toggle-sidebar": ["F9"],
+            "win.transcribe": ["<Control><Shift>m"],
         }
         for action, keys in accels.items():
             self.set_accels_for_action(action, keys)
@@ -115,7 +119,7 @@ class PimpPdfApplication(Adw.Application):
             win.close()
 
     def do_shutdown(self):
-        from .compress_dialog import shutdown
+        from .workers import shutdown
         shutdown()
         Adw.Application.do_shutdown(self)
 

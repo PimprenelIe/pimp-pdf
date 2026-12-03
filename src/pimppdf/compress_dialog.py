@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import multiprocessing
-from concurrent.futures import ProcessPoolExecutor
 from typing import Callable
 
 from gi.repository import Adw, GLib, Gtk
@@ -13,20 +11,7 @@ from . import compress
 from .commands import ReplaceDocument
 from .document import PdfDocument
 
-_executor: ProcessPoolExecutor | None = None
-
-
-def executor() -> ProcessPoolExecutor:
-    global _executor
-    if _executor is None:
-        _executor = ProcessPoolExecutor(max_workers=1,
-                                        mp_context=multiprocessing.get_context("spawn"))
-    return _executor
-
-
-def shutdown() -> None:
-    if _executor is not None:
-        _executor.shutdown(wait=False, cancel_futures=True)
+from .workers import executor, shutdown  # noqa: F401  (shutdown re-exported)
 
 
 class CompressDialog(Adw.Dialog):

@@ -62,6 +62,7 @@ class PdfDocument:
         self.names: list[str | None] = read_custom_names(doc)
         # Bumped whenever page content may have changed (render caches key on it).
         self.revision = 0
+        self._page_rev: dict[int, int] = {}  # page xref -> per-page content revision
         self._listeners: list[Callable[[], None]] = []
         self.history = History(self, on_change=self._emit)
 
@@ -107,9 +108,15 @@ class PdfDocument:
     def file_name(self) -> str:
         return os.path.basename(self.path) if self.path else "Sans titre.pdf"
 
-    def page_key(self, index: int) -> tuple[int, int]:
+    def page_key(self, index: int) -> tuple[int, int, int]:
         """Stable identity of a page's content for caches."""
-        return (self.revision, self.doc.page_xref(index))
+        xref = self.doc.page_xref(index)
+        return (self.revision, xref, self._page_rev.get(xref, 0))
+
+    def touch(self, index: int) -> None:
+        """Mark a page's content (annotations, fields…) as changed."""
+        xref = self.doc.page_xref(index)
+        self._page_rev[xref] = self._page_rev.get(xref, 0) + 1
 
     def extract_pages(self, indices: Iterable[int]) -> bytes:
         """Return a standalone PDF with the given pages (in that order), names kept."""

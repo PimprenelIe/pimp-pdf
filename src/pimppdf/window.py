@@ -15,7 +15,11 @@ from .footer import Footer
 from .page_view import PageView
 from .printing import print_document
 from .ruler import CmRuler
+from .production import GrayscaleDialog, MarksDialog, PreflightDialog, TranscribePanel
 from .thumbnails import ThumbnailSidebar
+from .tools import HIGHLIGHT, SELECT, TEXT, TextStyleBar, ToolController, _swatch, color_menu
+
+DEFAULT_ZOOM = 1.25  # zoom applied when a document is opened
 
 
 def pdf_filter() -> Gio.ListStore:
@@ -65,7 +69,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         zoom_box = Gtk.Box(css_classes=["linked"])
         zoom_box.append(Gtk.Button(icon_name="zoom-out-symbolic", action_name="win.zoom-out",
                                    tooltip_text="Zoom arrière (Ctrl+-)"))
-        self.zoom_button = Gtk.MenuButton(label="100 %", tooltip_text="Niveau de zoom")
+        self.zoom_button = Gtk.MenuButton(label="125 %", tooltip_text="Niveau de zoom")
         zmenu = Gio.Menu()
         zmenu.append("Ajuster à la largeur", "win.zoom-fit-width")
         zmenu.append("Page entière", "win.zoom-fit-page")
@@ -76,27 +80,85 @@ class PimpPdfWindow(Adw.ApplicationWindow):
                                    tooltip_text="Zoom avant (Ctrl++)"))
         header.pack_end(zoom_box)
 
-        compress_button = Gtk.Button(tooltip_text="Réduire la qualité / la taille du fichier",
-                                     action_name="win.compress")
-        compress_button.set_child(Adw.ButtonContent(icon_name="folder-download-symbolic",
-                                                    label="Réduire"))
-        header.pack_end(compress_button)
+        # ---- tool strip (thin bar under the header) ------------------------
+        self.tool_strip = Gtk.Box(spacing=4, css_classes=["tool-strip"])
+
+        def strip_button(icon, label, tip, action=None, toggle=False):
+            cls = Gtk.ToggleButton if toggle else Gtk.Button
+            button = cls(tooltip_text=tip, css_classes=["flat"])
+            if action:
+                button.set_action_name(action)
+            button.set_child(Adw.ButtonContent(icon_name=icon, label=label))
+            return button
+
+        # tools: selection / free text / highlight (+ colour)
+        tools = Gtk.Box(css_classes=["linked"])
+        self.tool_buttons = {}
+        group = None
+        for tool, icon, label, tip in (
+                (SELECT, "edit-select-symbolic", "Sélection", "Sélection et formulaires (Échap)"),
+                (TEXT, "insert-text-symbolic", "Texte", "Ajouter du texte"),
+                (HIGHLIGHT, "format-text-underline-symbolic", "Surligner", "Surligner du texte")):
+            button = strip_button(icon, label, tip, toggle=True)
+            button.set_group(group)
+            group = group or button
+            button.connect("toggled", self._on_tool_toggled, tool)
+            self.tool_buttons[tool] = button
+            tools.append(button)
+        self.tool_buttons[SELECT].set_active(True)
+        self.color_button = Gtk.MenuButton(tooltip_text="Couleur du surlignage", css_classes=["flat"])
+        tools.append(self.color_button)
+        self.tool_strip.append(tools)
+
+        self.tool_strip.append(Gtk.Box(hexpand=True))
+
+        self.tool_strip.append(strip_button("format-text-plaintext-symbolic", "Markdown",
+                                            "Transcrire en Markdown (Ctrl+Maj+M)", "win.transcribe"))
+        prod_menu = Gio.Menu()
+        prod_menu.append("Préparation pour l'imprimeur…", "win.preflight")
+        prod_menu.append("Mires et barre de contrôle…", "win.marks")
+        prod_menu.append("Afficher marges et fond perdu", "win.show-guides")
+        print_button = Gtk.MenuButton(menu_model=prod_menu, tooltip_text="Impression professionnelle",
+                                      css_classes=["flat"])
+        print_button.set_child(Adw.ButtonContent(icon_name="printer-symbolic", label="Imprimeur"))
+        self.tool_strip.append(print_button)
+        self.tool_strip.append(strip_button("color-select-symbolic", "N&B",
+                                            "Passer en noir et blanc / économiser l'encre", "win.grayscale"))
+        self.tool_strip.append(strip_button("folder-download-symbolic", "Réduire",
+                                            "Réduire la qualité / la taille du fichier", "win.compress"))
 
         # ---- body --------------------------------------------------------
         self.view = PageView()
         self.view.connect("current-page-changed", self._on_current_page)
         self.view.connect("zoom-changed", lambda _v, z: self.zoom_button.set_label(f"{round(z * 100)} %"))
         self.ruler = CmRuler(self.view)
+        self.tools = ToolController(self)
+        self.view.tool_controller = self.tools
+        self.text_bar = TextStyleBar(self.tools)
+        self.view.connect("zoom-changed", lambda *_: self.tools.editor and self.tools.editor.apply_style())
+        self.color_button.set_child(_swatch(self.tools.highlight_color))
+        self.color_button.set_popover(color_menu(self.tools, self._on_highlight_color))
+
+        self.form_banner = Adw.Banner(title="Ce document contient un formulaire : cliquez sur un champ pour le remplir.",
+                                      button_label="OK", revealed=False)
+        self.form_banner.connect("button-clicked", lambda b: b.set_revealed(False))
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.view.set_vexpand(True)
+        content.append(self.form_banner)
         content.append(self.view)
         content.append(self.ruler)
 
         self.sidebar = ThumbnailSidebar(self.run_command)
         self.sidebar.connect("page-activated", lambda _s, i: self.view.scroll_to_page(i))
 
-        self.split = Adw.OverlaySplitView(sidebar=self.sidebar, content=content,
+        # right-hand side: transcription panel (docked) next to the document
+        self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=content,
+                               resize_start_child=True, shrink_start_child=False,
+                               resize_end_child=False, shrink_end_child=False)
+        self.transcription: TranscribePanel | None = None
+
+        self.split = Adw.OverlaySplitView(sidebar=self.sidebar, content=self.paned,
                                           show_sidebar=True, min_sidebar_width=170,
                                           max_sidebar_width=240, sidebar_width_fraction=0.18)
         self.split.bind_property("show-sidebar", self.sidebar_button, "active",
@@ -116,6 +178,8 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.footer = Footer()
         toolbar = Adw.ToolbarView()
         toolbar.add_top_bar(header)
+        toolbar.add_top_bar(self.tool_strip)
+        toolbar.add_top_bar(self.text_bar)
         toolbar.set_content(self.stack)
         toolbar.add_bottom_bar(self.footer)
         self.footer.set_visible(False)
@@ -163,6 +227,10 @@ class PimpPdfWindow(Adw.ApplicationWindow):
     def set_document(self, document: PdfDocument | None) -> None:
         if self.document:
             self.document.disconnect(self._on_document_changed)
+        if self.tools.editor:
+            self.tools.editor.close()
+            self.tools.editor = None
+        self.tools.selected = self.tools.text_selection = None
         self.document = document
         if document:
             document.connect(self._on_document_changed)
@@ -170,12 +238,48 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.sidebar.set_document(document)
         self.footer.set_document(document)
         self.stack.set_visible_child_name("document" if document else "empty")
+        self.form_banner.set_revealed(bool(document and document.doc.is_form_pdf))
+        self.tool_strip.set_visible(document is not None)
         self._update_state()
         if document:
-            GLib.idle_add(lambda: self.view.zoom_fit_width() and False)
+            GLib.idle_add(lambda: self.view.set_zoom(DEFAULT_ZOOM) and False)
+
+    # ---- transcription panel ------------------------------------------------
+    def toggle_transcription(self) -> None:
+        panel = self.transcription
+        if panel is None:
+            panel = self.transcription = TranscribePanel(self)
+        if panel.external is not None:
+            panel.external.present()
+        elif panel.get_parent() is not None:
+            self.hide_transcription()
+        else:
+            self.dock_transcription(panel)
+
+    def dock_transcription(self, panel: TranscribePanel) -> None:
+        self.paned.set_end_child(panel)
+        width = self.paned.get_width()
+        if width > 0:
+            self.paned.set_position(max(width - panel.WIDTH, width // 2))
+        panel.refresh()
+
+    def undock_transcription(self, panel: TranscribePanel) -> None:
+        if self.paned.get_end_child() is panel:
+            self.paned.set_end_child(None)
+
+    def hide_transcription(self) -> None:
+        panel = self.transcription
+        if panel is None:
+            return
+        if panel.external is not None:
+            panel.set_detached(False)
+        self.undock_transcription(panel)
 
     def _on_document_changed(self) -> None:
         self.view.rebuild()
+        if self.transcription:
+            self.transcription.refresh_later()
+        self.tools.document_changed()
         self.sidebar.rebuild()
         self.footer.refresh()
         self._update_state()
@@ -197,7 +301,8 @@ class PimpPdfWindow(Adw.ApplicationWindow):
             self.set_title(APP_NAME)
         has = d is not None
         for name in ("save", "save-as", "print", "compress", "zoom-in", "zoom-out", "zoom-reset",
-                     "zoom-fit-width", "zoom-fit-page", "copy", "paste", "delete"):
+                     "zoom-fit-width", "zoom-fit-page", "copy", "paste", "delete",
+                     "transcribe", "grayscale", "preflight", "marks", "show-guides", "tool"):
             self.lookup_action(name).set_enabled(has)
         self.lookup_action("undo").set_enabled(has and d.history.can_undo)
         self.lookup_action("redo").set_enabled(has and d.history.can_redo)
@@ -226,6 +331,29 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self._add("toggle-sidebar", lambda: self.split.set_show_sidebar(not self.split.get_show_sidebar()))
         self._add("compress", self.compress)
         self._add("close", self.close)
+        self._add("transcribe", self.toggle_transcription)
+        self._add("grayscale", lambda: GrayscaleDialog(self).present(self))
+        self._add("preflight", lambda: PreflightDialog(self).present(self))
+        self._add("marks", lambda: MarksDialog(self).present(self))
+        self._add("tool", lambda: self.tools.escape() or self.tool_buttons[SELECT].set_active(True))
+        guides = Gio.SimpleAction.new_stateful("show-guides", None, GLib.Variant.new_boolean(False))
+
+        def toggle_guides(action, _param):
+            value = not action.get_state().get_boolean()
+            action.set_state(GLib.Variant.new_boolean(value))
+            self.view.guides["show"] = value
+            self.view.redraw()
+        guides.connect("activate", toggle_guides)
+        self.add_action(guides)
+
+    # ---- tools -------------------------------------------------------------
+    def _on_tool_toggled(self, button, tool) -> None:
+        if button.get_active() and hasattr(self, "tools"):
+            self.tools.set_tool(tool)
+
+    def _on_highlight_color(self, rgb) -> None:
+        self.color_button.set_child(_swatch(rgb))
+        self.tool_buttons[HIGHLIGHT].set_active(True)
 
     def _setup_shortcuts(self) -> None:
         """Editing shortcuts live on a bubble-phase controller so text entries
@@ -234,6 +362,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         for accel, action in (("<Control>z", "win.undo"), ("<Control><Shift>z", "win.redo"),
                               ("<Control>y", "win.redo"), ("<Control>c", "win.copy"),
                               ("<Control>v", "win.paste"), ("Delete", "win.delete"),
+                              ("Escape", "win.tool"),
                               ("KP_Delete", "win.delete")):
             controller.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(accel),
                                                      Gtk.NamedAction.new(action)))
@@ -325,6 +454,11 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         return selected or ([self.view.current_page] if self.document and self.document.page_count else [])
 
     def copy_pages(self) -> None:
+        text = self.tools.selected_text()
+        if text:
+            self.get_clipboard().set(text)
+            self.toast("Texte copié")
+            return
         pages = self._target_pages()
         if not pages:
             return
@@ -350,6 +484,8 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         clipboard.read_clipboard_pages(self.get_clipboard(), got)
 
     def delete_pages(self) -> None:
+        if self.tools.delete_selected():
+            return
         pages = self._target_pages()
         if not pages:
             return

@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from gi.repository import Gdk, GLib, GObject, Graphene, Gtk
+import pymupdf
+from gi.repository import Gdk, GLib, GObject, Graphene, Gsk, Gtk
 
 from .document import PdfDocument
 from .render import PT_TO_PX, Renderer
@@ -25,8 +26,45 @@ class PageWidget(Gtk.Widget):
         self.view = view
         self.index = index
         self.texture: Gdk.Texture | None = None
+        self.texture_xref = 0  # page object the texture was rendered from
+        self.editor: Gtk.Widget | None = None  # inline text editor (child widget)
+        self.editor_pos = (0.0, 0.0)
+        self.editor_min = (0, 0)
         self.add_css_class("pdf-page")
         self.set_overflow(Gtk.Overflow.HIDDEN)
+
+        click = Gtk.GestureClick.new()
+        click.connect("pressed", lambda g, n, x, y: view._tool_event("press", self, x, y, n, g))
+        click.connect("released", lambda g, n, x, y: view._tool_event("release", self, x, y, n, g))
+        self.add_controller(click)
+        drag = Gtk.GestureDrag.new()
+        drag.connect("drag-begin", lambda g, x, y: view._tool_event("drag-begin", self, x, y, 0, g))
+        drag.connect("drag-update", lambda g, dx, dy: view._tool_drag(self, g, dx, dy, False))
+        drag.connect("drag-end", lambda g, dx, dy: view._tool_drag(self, g, dx, dy, True))
+        self.add_controller(drag)
+        motion = Gtk.EventControllerMotion.new()
+        motion.connect("motion", lambda _m, x, y: view._tool_event("motion", self, x, y, 0, None))
+        self.add_controller(motion)
+
+    # ---- coordinates --------------------------------------------------
+    @property
+    def scale(self) -> float:
+        return self.view.zoom * PT_TO_PX
+
+    def to_page(self, x: float, y: float) -> pymupdf.Point:
+        """Widget pixels → unrotated PDF page coordinates (what annotations/words use)."""
+        page = self.view.document.doc[self.index]
+        point = pymupdf.Point(x / self.scale, y / self.scale)
+        return point * page.derotation_matrix if page.rotation else point
+
+    def to_widget(self, rect) -> Graphene.Rect:
+        """Unrotated page rectangle → widget pixels."""
+        page = self.view.document.doc[self.index]
+        r = pymupdf.Rect(rect)
+        if page.rotation:
+            r = r * page.rotation_matrix
+        s = self.scale
+        return Graphene.Rect().init(r.x0 * s, r.y0 * s, r.width * s, r.height * s)
 
     def page_size_px(self) -> tuple[int, int]:
         rect = self.view.document.doc[self.index].rect
@@ -49,6 +87,75 @@ class PageWidget(Gtk.Widget):
         snapshot.append_color(white, rect)
         if self.texture is not None:
             snapshot.append_texture(self.texture, rect)
+        for item in self.view.overlays.get(self.index, ()):
+            r, rgba = item[0], item[1]
+            kind = item[2] if len(item) > 2 else "fill"
+            if kind == "frame":
+                self._frame(snapshot, self.to_widget(r), rgba, 1.5)
+            else:
+                snapshot.append_color(rgba, self.to_widget(r))
+        if self.view.guides.get("show"):
+            self._snapshot_guides(snapshot)
+        if self.editor is not None:
+            self.snapshot_child(self.editor, snapshot)
+
+    # ---- inline editor child ----------------------------------------------
+    def set_editor(self, widget: Gtk.Widget | None, x: float = 0, y: float = 0,
+                   min_size: tuple[int, int] = (0, 0)) -> None:
+        if self.editor is not None:
+            self.editor.unparent()
+        self.editor = widget
+        self.editor_pos = (x, y)
+        self.editor_min = min_size
+        if widget is not None:
+            widget.set_parent(self)
+        self.queue_allocate()
+        self.queue_draw()
+
+    def editor_rect(self) -> Graphene.Rect | None:
+        if self.editor is None:
+            return None
+        return Graphene.Rect().init(self.editor_pos[0], self.editor_pos[1],
+                                    self.editor.get_width(), self.editor.get_height())
+
+    def do_size_allocate(self, width, height, baseline):
+        if self.editor is None:
+            return
+        _m, nat_w, _b, _b2 = self.editor.measure(Gtk.Orientation.HORIZONTAL, -1)
+        w = max(nat_w, self.editor_min[0], 20)
+        _m, nat_h, _b, _b2 = self.editor.measure(Gtk.Orientation.VERTICAL, w)
+        h = max(nat_h, self.editor_min[1])
+        x, y = self.editor_pos
+        point = Graphene.Point().init(x, y)
+        self.editor.allocate(int(w), int(h), -1, Gsk.Transform().translate(point))
+
+    def _snapshot_guides(self, snapshot) -> None:
+        """Trim / bleed / safety-margin lines, only on screen (never in the PDF)."""
+        from .prepress import MM, page_guides
+        page = self.view.document.doc[self.index]
+        boxes = page_guides(page)
+        trim = boxes["trim"]
+        if page.rotation:  # page_guides already rotated; draw in rotated space
+            to_px = lambda r: Graphene.Rect().init(r.x0 * self.scale, r.y0 * self.scale,  # noqa: E731
+                                                   r.width * self.scale, r.height * self.scale)
+        else:
+            to_px = lambda r: self.to_widget(r)  # noqa: E731
+        bleed_mm = self.view.guides.get("bleed_mm", 3)
+        safety_mm = self.view.guides.get("safety_mm", 5)
+        bleed = boxes["bleed"] if boxes["bleed"] != trim else trim + (-bleed_mm * MM, -bleed_mm * MM,
+                                                                      bleed_mm * MM, bleed_mm * MM)
+        safety = trim + (safety_mm * MM, safety_mm * MM, -safety_mm * MM, -safety_mm * MM)
+        for rect, colour in ((bleed, "#e01b24"), (trim, "#1c71d8"), (safety, "#c061cb")):
+            rgba = Gdk.RGBA()
+            rgba.parse(colour)
+            self._frame(snapshot, to_px(rect), rgba)
+
+    @staticmethod
+    def _frame(snapshot, r: Graphene.Rect, rgba: Gdk.RGBA, width: float = 1.0) -> None:
+        x, y, w, h = r.get_x(), r.get_y(), r.get_width(), r.get_height()
+        for rx, ry, rw, rh in ((x, y, w, width), (x, y + h - width, w, width),
+                               (x, y, width, h), (x + w - width, y, width, h)):
+            snapshot.append_color(rgba, Graphene.Rect().init(rx, ry, rw, rh))
 
 
 class PageView(Gtk.ScrolledWindow):
@@ -66,6 +173,10 @@ class PageView(Gtk.ScrolledWindow):
         self.zoom = 1.0
         self.current_page = 0
         self.pages: list[PageWidget] = []
+        # page index -> [(unrotated rect, RGBA)] drawn over the page (selection preview…)
+        self.overlays: dict[int, list] = {}
+        self.guides = {"show": False, "bleed_mm": 3.0, "safety_mm": 5.0}
+        self.tool_controller = None  # set by the window (pimppdf.tools.ToolController)
         self.add_css_class("page-view")
 
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=PAGE_SPACING,
@@ -96,9 +207,19 @@ class PageView(Gtk.ScrolledWindow):
         self.rebuild()
 
     def rebuild(self) -> None:
-        """Re-create page widgets after any structural change."""
+        """Sync page widgets after a change (reused when the page count is unchanged,
+        so the old rendering stays visible until the new one is ready)."""
         if self.renderer:
             self.renderer.cancel_all()
+        if self.document and len(self.pages) == self.document.page_count:
+            for i, page in enumerate(self.pages):
+                page.index = i
+                if page.texture_xref != self.document.doc.page_xref(i):
+                    page.texture = None  # another page now: don't show a stale image
+                page.queue_resize()
+                page.queue_draw()
+            self._schedule_visible()
+            return
         for page in self.pages:
             self.box.remove(page)
         self.pages = []
@@ -219,6 +340,7 @@ class PageView(Gtk.ScrolledWindow):
                 if cached is not None:
                     if page.texture is not cached:
                         page.texture = cached
+                        page.texture_xref = self.document.doc.page_xref(page.index)
                         page.queue_draw()
                 else:
                     self.renderer.request(page.index, scale, self._on_rendered,
@@ -233,8 +355,31 @@ class PageView(Gtk.ScrolledWindow):
             self.emit("current-page-changed", current)
         return False
 
+    # ---- tools ----------------------------------------------------------
+    def _tool_event(self, kind: str, page: PageWidget, x: float, y: float, n_press: int, gesture):
+        if self.tool_controller and self.document and page.index < self.document.page_count:
+            self.tool_controller.event(kind, page, x, y, n_press, gesture)
+
+    def _tool_drag(self, page: PageWidget, gesture, dx: float, dy: float, end: bool):
+        ok, sx, sy = gesture.get_start_point()
+        if ok:
+            self._tool_event("drag-end" if end else "drag-update", page, sx + dx, sy + dy, 0, gesture)
+
+    def set_overlay(self, index: int, rects) -> None:
+        if rects:
+            self.overlays[index] = rects
+        else:
+            self.overlays.pop(index, None)
+        if 0 <= index < len(self.pages):
+            self.pages[index].queue_draw()
+
+    def redraw(self) -> None:
+        for page in self.pages:
+            page.queue_draw()
+
     def _on_rendered(self, index: int, texture: Gdk.Texture) -> None:
         if index < len(self.pages):
             page = self.pages[index]
             page.texture = texture
+            page.texture_xref = self.document.doc.page_xref(index)
             page.queue_draw()

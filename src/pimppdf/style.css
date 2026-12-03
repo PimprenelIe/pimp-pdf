@@ -12,3 +12,10 @@
 .thumb-sidebar row.thumb-selected { background-color: alpha(@accent_bg_color, 0.22); }
 .thumb-sidebar row.thumb-selected .thumb-image { outline: 2px solid @accent_bg_color; outline-offset: 2px; }
 .thumb-sidebar row.thumb-current .thumb-name { font-weight: bold; }
+.tool-strip {
+  background-color: color-mix(in srgb, var(--headerbar-bg-color) 90%, black);
+  border-bottom: 1px solid var(--headerbar-shade-color);
+  padding: 2px 8px;
+}
+.tool-strip button { min-height: 26px; padding: 0 8px; font-size: 0.9em; }
+.tool-strip buttoncontent > box { border-spacing: 4px; }
