@@ -12,3 +12,7 @@ __pycache__/
 /obj-*/
 .pytest_cache/
 /.idea/
+
+# Flatpak builds
+/build-flatpak/
+/.flatpak-builder/
