@@ -69,7 +69,7 @@ class TranscribePanel(Gtk.Box):
     WIDTH = 440
 
     def __init__(self, window):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, width_request=280)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, width_request=280, vexpand=True)
         self.add_css_class("transcribe-panel")
         self.window = window
         self.external: Adw.Window | None = None
@@ -90,7 +90,7 @@ class TranscribePanel(Gtk.Box):
         copy.connect("clicked", self._copy)
         bar.append(copy)
         self.detach_button = Gtk.Button(css_classes=["flat"])
-        self.detach_button.connect("clicked", lambda *_: self.set_detached(self.external is None))
+        self.detach_button.connect("clicked", self._on_detach_clicked)
         bar.append(self.detach_button)
         self.close_button = Gtk.Button(icon_name="window-close-symbolic",
                                        tooltip_text="Fermer la transcription", css_classes=["flat"])
@@ -121,11 +121,25 @@ class TranscribePanel(Gtk.Box):
             self.detach_button.set_icon_name("view-dual-symbolic")
             self.detach_button.set_tooltip_text("Ancrer dans la fenêtre principale")
 
+    def _on_detach_clicked(self, button: Gtk.Button) -> None:
+        # The button is moved to another window: hide its tooltip first and let the
+        # click finish, otherwise GtkTooltip keeps positioning itself against a
+        # widget whose window is gone (Gtk-CRITICAL gtk_widget_get_native /
+        # gtk_native_get_surface_transform / gtk_widget_compute_point).
+        button.set_has_tooltip(False)
+        target = self.external is None
+
+        def move():
+            self.set_detached(target)
+            GLib.timeout_add(600, lambda: button.set_has_tooltip(True) or False)
+            return False
+        GLib.idle_add(move)
+
     def set_detached(self, detached: bool) -> None:
         if detached == (self.external is not None):
             return
         if detached:
-            self.window.undock_transcription(self)
+            self.window.undock_transcription(self, keep_focus=True)
             toolbar = Adw.ToolbarView(content=self)
             toolbar.add_top_bar(Adw.HeaderBar())
             self.external = Adw.Window(title="Transcription Markdown", transient_for=self.window,
@@ -137,10 +151,18 @@ class TranscribePanel(Gtk.Box):
             self.external.present()
         else:
             external, self.external = self.external, None
+            if self._has_focus_within(external):
+                external.set_focus(None)  # don't carry a focus pointer into the main window
             external.get_content().set_content(None)
             external.destroy()
             self._update_detach_button()
             self.window.dock_transcription(self)
+
+    def _has_focus_within(self, root: Gtk.Window) -> bool:
+        focus = root.get_focus()
+        while focus is not None and focus is not self:
+            focus = focus.get_parent()
+        return focus is self
 
     def _on_external_close(self, win) -> bool:
         # closing the separate window closes the transcription; next time it opens docked

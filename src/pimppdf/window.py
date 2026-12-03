@@ -153,7 +153,12 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.sidebar.connect("page-activated", lambda _s, i: self.view.scroll_to_page(i))
 
         # right-hand side: transcription panel (docked) next to the document
+        # The pane's end child is a permanent slot: removing a child from a GtkPaned
+        # that held the focus leaves it with a dangling “last focus” pointer
+        # (Gtk-CRITICAL gtk_widget_compute_point / gtk_paned_set_focus_child).
+        self.panel_slot = Gtk.Box(visible=False, orientation=Gtk.Orientation.VERTICAL)
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=content,
+                               end_child=self.panel_slot,
                                resize_start_child=True, shrink_start_child=False,
                                resize_end_child=False, shrink_end_child=False)
         self.transcription: TranscribePanel | None = None
@@ -257,15 +262,19 @@ class PimpPdfWindow(Adw.ApplicationWindow):
             self.dock_transcription(panel)
 
     def dock_transcription(self, panel: TranscribePanel) -> None:
-        self.paned.set_end_child(panel)
+        self.panel_slot.append(panel)
+        self.panel_slot.set_visible(True)
         width = self.paned.get_width()
         if width > 0:
             self.paned.set_position(max(width - panel.WIDTH, width // 2))
         panel.refresh()
 
-    def undock_transcription(self, panel: TranscribePanel) -> None:
-        if self.paned.get_end_child() is panel:
-            self.paned.set_end_child(None)
+    def undock_transcription(self, panel: TranscribePanel, keep_focus: bool = False) -> None:
+        if panel.get_parent() is self.panel_slot:
+            if not keep_focus and panel._has_focus_within(self):
+                self.view.grab_focus()  # never remove the focused widget from the pane
+            self.panel_slot.set_visible(False)
+            self.panel_slot.remove(panel)
 
     def hide_transcription(self) -> None:
         panel = self.transcription
