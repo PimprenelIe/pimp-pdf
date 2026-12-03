@@ -1,8 +1,12 @@
 import os
 import sys
 
+import gi
 import pymupdf
 import pytest
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 

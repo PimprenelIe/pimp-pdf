@@ -90,6 +90,8 @@ class PageWidget(Gtk.Widget):
         snapshot.append_color(white, rect)
         if self.texture is not None:
             snapshot.append_texture(self.texture, rect)
+        for layer in self.view.layers:  # view-only layers (SVG overlay, signature preview…)
+            layer.snapshot_page(self, snapshot)
         for item in self.view.overlays.get(self.index, ()):
             r, rgba = item[0], item[1]
             kind = item[2] if len(item) > 2 else "fill"
@@ -183,6 +185,8 @@ class PageView(Gtk.ScrolledWindow):
         self.pages: list[PageWidget] = []
         # page index -> [(unrotated rect, RGBA)] drawn over the page (selection preview…)
         self.overlays: dict[int, list] = {}
+        # objects with snapshot_page(page_widget, snapshot), drawn above the page
+        self.layers: list = []
         self.guides = {"show": False, "bleed_mm": 3.0, "safety_mm": 5.0}
         self.tool_controller = None  # set by the window (pimppdf.tools.ToolController)
         self.add_css_class("page-view")

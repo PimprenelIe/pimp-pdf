@@ -94,3 +94,30 @@ def test_added_text_survives_crop_then_move():
     page = d.doc[0]
     annot = find_annot(page, add.nm)
     assert annot_spec(page, annot)["rect"] == pytest.approx([200, 300, 300, 320])
+
+
+def test_signatures_build_and_stamp(tmp_path):
+    from pimppdf.signature import image_to_pdf, stamp, strokes_to_pdf, text_to_pdf
+    drawn = strokes_to_pdf([[(10, 50), (40, 10), (70, 60), (100, 20)], [(120, 40)]])
+    page = pymupdf.open(stream=drawn, filetype="pdf")[0]
+    assert 105 < page.rect.width < 130 and page.get_drawings()  # vector strokes, trimmed
+    typed = text_to_pdf("Nicolas", None)
+    assert "Nicolas" in pymupdf.open(stream=typed, filetype="pdf")[0].get_text()
+    # scanned signature: white paper becomes transparent
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 30), False)
+    pix.clear_with(255)
+    for x in range(10, 50):
+        pix.set_pixel(x, 15, (0, 0, 0))
+    png = tmp_path / "sig.png"
+    pix.save(str(png))
+    img = pymupdf.open(stream=image_to_pdf(str(png)), filetype="pdf")[0]
+    smask = img.get_images(full=True)[0][1]
+    assert smask  # has a transparency mask
+    # stamp on a rotated page: the signature reads left to right on screen
+    d = PdfDocument.from_bytes(make_pdf(1))
+    d.history.push(RotatePages([0], 90))
+    out = pymupdf.open(stream=stamp(d.to_bytes(), 0, pymupdf.Rect(100, 100, 300, 160), typed),
+                       filetype="pdf")[0]
+    line = [b for b in out.get_text("dict")["blocks"] if "Nicolas" in str(b)][0]["lines"][0]
+    v = pymupdf.Point(*line["dir"]) * pymupdf.Matrix(out.rotation)
+    assert v.x == pytest.approx(1, abs=1e-3)

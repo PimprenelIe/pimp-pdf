@@ -19,3 +19,9 @@
 }
 .tool-strip button { min-height: 26px; padding: 0 8px; font-size: 0.9em; }
 .tool-strip buttoncontent > box { border-spacing: 4px; }
+
+/* signature pad / previews: always paper white, whatever the theme */
+.signature-pad {
+  background-color: white;
+  border-radius: 6px;
+}

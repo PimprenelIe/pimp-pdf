@@ -7,7 +7,7 @@ import os
 
 from gi.repository import Adw, Gdk, GLib, Gtk
 
-from . import prepress, transcribe, workers
+from . import md_edit, prepress, transcribe, workers
 from .commands import ReplaceDocument
 
 
@@ -89,6 +89,12 @@ class TranscribePanel(Gtk.Box):
                           css_classes=["flat"])
         copy.connect("clicked", self._copy)
         bar.append(copy)
+        self.apply_button = Gtk.Button(icon_name="document-edit-symbolic", sensitive=False,
+                                       tooltip_text="Appliquer mes corrections au PDF "
+                                                    "(mode « Page courante »)",
+                                       css_classes=["flat"])
+        self.apply_button.connect("clicked", self._apply_to_pdf)
+        bar.append(self.apply_button)
         self.detach_button = Gtk.Button(css_classes=["flat"])
         self.detach_button.connect("clicked", self._on_detach_clicked)
         bar.append(self.detach_button)
@@ -103,9 +109,13 @@ class TranscribePanel(Gtk.Box):
         self.text = Gtk.TextView(monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR,
                                  top_margin=12, bottom_margin=12, left_margin=12, right_margin=12)
         self.text.add_css_class("transcript")
+        self.text.get_buffer().connect("changed", lambda *_: self._update_apply())
+        self._original: str | None = None       # transcription as computed
+        self._original_page: int | None = None  # its page, in “Page courante” mode
         self.append(Gtk.ScrolledWindow(child=self.text, vexpand=True))
         self.append(Gtk.Label(label="En mode « Page courante », la transcription suit la page "
-                                    "affichée. Le texte est modifiable avant de le copier.",
+                                    "affichée. Corrigez le texte puis « Appliquer au PDF » "
+                                    "(icône crayon) pour modifier la page.",
                               wrap=True, xalign=0, margin_start=12, margin_end=12, margin_top=6,
                               margin_bottom=8, css_classes=["dim-label", "caption"]))
         self._update_detach_button()
@@ -176,13 +186,22 @@ class TranscribePanel(Gtk.Box):
         return self.external is not None or self.get_parent() is not None
 
     # ---- content ----------------------------------------------------------
+    def modified(self) -> bool:
+        return self._original is not None and self._text() != self._original
+
+    def _text(self) -> str:
+        return self.text.get_buffer().get_property("text")
+
+    def _update_apply(self) -> None:
+        self.apply_button.set_sensitive(self.modified() and self._original_page is not None)
+
     def _on_page(self, *_):
         if self.scope.get_selected() == 0:
             self.refresh_later()
 
     def refresh_later(self) -> None:
-        if not self.shown:
-            return
+        if not self.shown or self.modified():
+            return  # never overwrite corrections the user has not applied yet
         if self._debounce:
             GLib.source_remove(self._debounce)
         self._debounce = GLib.timeout_add(250, self._debounced)
@@ -210,17 +229,22 @@ class TranscribePanel(Gtk.Box):
         self.spinner.set_visible(True)
         self.banner.set_revealed(False)
 
+        pages = self._pages()
+
         def done(md):
             self._end()
             if generation == self._generation:  # ignore results of stale requests
+                self._original = md
+                self._original_page = pages[0] if self.scope.get_selected() == 0 else None
                 self.text.get_buffer().set_text(md)
+                self._update_apply()
 
         def fail(exc):
             self._end()
             if generation == self._generation:
                 self.banner.set_title(str(exc).splitlines()[0][:200])
                 self.banner.set_revealed(True)
-        workers.run(transcribe.markdown_from_bytes, document.to_bytes(), self._pages(),
+        workers.run(transcribe.markdown_from_bytes, document.to_bytes(), pages,
                     on_done=done, on_error=fail)
 
     def _end(self):
@@ -230,6 +254,42 @@ class TranscribePanel(Gtk.Box):
     def _copy(self, _b) -> None:
         self.get_clipboard().set(self.text.get_buffer().get_property("text"))
         self.window.toast("Markdown copié")
+
+    def _apply_to_pdf(self, _b) -> None:
+        document = self.window.document
+        index = self._original_page
+        if document is None or index is None or not self.modified():
+            return
+        self.apply_button.set_sensitive(False)
+        self._busy += 1
+        self.spinner.set_visible(True)
+
+        def done(result):
+            self._end()
+            data, report = result
+            if not report["changed"]:
+                self.banner.set_title("Aucune modification appliquée : "
+                                      + "; ".join(report["warnings"][:2] or ["rien à changer"]))
+                self.banner.set_revealed(True)
+                self._update_apply()
+                return
+            self._original = None  # let the refresh replace the text with the new page
+            self.window.run_command(ReplaceDocument(data, f"Modifier le texte (page {index + 1})"))
+            notes = [w for w in report["warnings"] if not w.startswith("Police")]
+            message = f"{report['changed']} ligne(s) réécrite(s) — Ctrl+Z pour annuler"
+            if notes:
+                self.banner.set_title("Attention : " + "; ".join(notes[:2]))
+                self.banner.set_revealed(True)
+            self.window.toast(message)
+            self.refresh()
+
+        def fail(exc):
+            self._end()
+            self.banner.set_title(str(exc).splitlines()[0][:200])
+            self.banner.set_revealed(True)
+            self._update_apply()
+        workers.run(md_edit.apply_markdown_edit, document.to_bytes(), index, self._original,
+                    self._text(), on_done=done, on_error=fail)
 
 
 # ---- Black & white ---------------------------------------------------------

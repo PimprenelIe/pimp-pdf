@@ -14,11 +14,13 @@ from .document import PdfDocument
 from .footer import Footer
 from .page_view import PageView
 from .crop import CropBar, CropController
+from .svg_overlay import SvgLayer, SvgOverlayDialog
+from .signature import SignatureController, SignBar, SignMenuButton
 from .printing import print_document
 from .ruler import CmRuler
 from .production import GrayscaleDialog, MarksDialog, PreflightDialog, TranscribePanel
 from .thumbnails import ThumbnailSidebar
-from .tools import CROP, HIGHLIGHT, SELECT, TEXT, TextStyleBar, ToolController, _swatch, color_menu
+from .tools import CROP, HIGHLIGHT, SELECT, SIGN, TEXT, TextStyleBar, ToolController, _swatch, color_menu
 
 DEFAULT_ZOOM = 1.25  # zoom applied when a document is opened
 
@@ -107,6 +109,12 @@ class PimpPdfWindow(Adw.ApplicationWindow):
             button.connect("toggled", self._on_tool_toggled, tool)
             self.tool_buttons[tool] = button
             tools.append(button)
+        # signature placement is a tool too, chosen from the “Signer” menu (no own button)
+        sign_toggle = Gtk.ToggleButton(visible=False)
+        sign_toggle.set_group(group)
+        sign_toggle.connect("toggled", self._on_tool_toggled, SIGN)
+        self.tool_buttons[SIGN] = sign_toggle
+        tools.append(sign_toggle)
         self.tool_buttons[SELECT].set_active(True)
         self.color_button = Gtk.MenuButton(tooltip_text="Couleur du surlignage", css_classes=["flat"])
         tools.append(self.color_button)
@@ -121,6 +129,11 @@ class PimpPdfWindow(Adw.ApplicationWindow):
 
         self.tool_strip.append(Gtk.Box(hexpand=True))
 
+        self.sign_menu = SignMenuButton(self)
+        self.tool_strip.append(self.sign_menu)
+        self.tool_strip.append(strip_button("image-x-generic-symbolic", "Calque SVG",
+                                            "Superposer un SVG aux pages (affichage seulement)",
+                                            "win.svg-overlay"))
         self.tool_strip.append(strip_button("format-text-plaintext-symbolic", "Markdown",
                                             "Transcrire en Markdown (Ctrl+Maj+M)", "win.transcribe"))
         prod_menu = Gio.Menu()
@@ -144,6 +157,10 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.tools = ToolController(self)
         self.crop = CropController(self)
         self.crop_bar = CropBar(self.crop)
+        self.signer = SignatureController(self)
+        self.sign_bar = SignBar(self.signer)
+        self.svg_layer = SvgLayer(self.view)
+        self.view.layers.append(self.svg_layer)
         self.view.tool_controller = self.tools
         self.text_bar = TextStyleBar(self.tools)
         self.view.connect("zoom-changed", lambda *_: self.tools.editor and self.tools.editor.apply_style())
@@ -197,6 +214,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         toolbar.add_top_bar(self.tool_strip)
         toolbar.add_top_bar(self.text_bar)
         toolbar.add_top_bar(self.crop_bar)
+        toolbar.add_top_bar(self.sign_bar)
         toolbar.set_content(self.stack)
         toolbar.add_bottom_bar(self.footer)
         self.footer.set_visible(False)
@@ -248,7 +266,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
             self.tools.editor.close()
             self.tools.editor = None
         self.tools.selected = self.tools.text_selection = None
-        if self.tools.tool == CROP:
+        if self.tools.tool in (CROP, SIGN):
             self.tool_buttons[SELECT].set_active(True)
         self.document = document
         if document:
@@ -260,6 +278,11 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.form_banner.set_revealed(bool(document and document.doc.is_form_pdf))
         self.tool_strip.set_visible(document is not None)
         self._update_state()
+        if self.svg_layer.svg is not None:
+            try:
+                self.svg_layer.update_mapping()
+            except ValueError:
+                pass
         if document:
             GLib.idle_add(lambda: self.view.set_zoom(DEFAULT_ZOOM) and False)
 
@@ -300,6 +323,11 @@ class PimpPdfWindow(Adw.ApplicationWindow):
 
     def _on_document_changed(self) -> None:
         self.view.rebuild()
+        if self.svg_layer.svg is not None:
+            try:
+                self.svg_layer.update_mapping()  # page count may have changed
+            except ValueError:
+                pass
         if self.transcription:
             self.transcription.refresh_later()
         self.tools.document_changed()
@@ -326,7 +354,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         for name in ("save", "save-as", "print", "compress", "zoom-in", "zoom-out", "zoom-reset",
                      "zoom-fit-width", "zoom-fit-page", "copy", "paste", "delete",
                      "transcribe", "grayscale", "preflight", "marks", "show-guides", "tool",
-                     "rotate-left", "rotate-right"):
+                     "rotate-left", "rotate-right", "svg-overlay"):
             self.lookup_action(name).set_enabled(has)
         self._update_crop_action()
         self.lookup_action("undo").set_enabled(has and d.history.can_undo)
@@ -357,9 +385,10 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self._add("compress", self.compress)
         self._add("close", self.close)
         self._add("transcribe", self.toggle_transcription)
+        self._add("svg-overlay", lambda: SvgOverlayDialog(self, self.svg_layer).present(self))
         self._add("rotate-left", lambda: self.rotate_pages(-90))
         self._add("rotate-right", lambda: self.rotate_pages(90))
-        self._add("crop-apply", lambda: self.crop.apply(self.crop_bar.scope.get_selected()))
+        self._add("confirm", self._confirm)
         self._add("grayscale", lambda: GrayscaleDialog(self).present(self))
         self._add("preflight", lambda: PreflightDialog(self).present(self))
         self._add("marks", lambda: MarksDialog(self).present(self))
@@ -381,10 +410,19 @@ class PimpPdfWindow(Adw.ApplicationWindow):
             self._update_crop_action()
 
     def _update_crop_action(self) -> None:
-        # Enter only means “crop” with the crop tool; elsewhere the key passes through
-        action = self.lookup_action("crop-apply")
+        # Enter confirms a crop / a signature; with other tools the key passes through
+        action = self.lookup_action("confirm")
         if action is not None:
-            action.set_enabled(self.document is not None and self.tools.tool == CROP)
+            action.set_enabled(self.document is not None and self.tools.tool in (CROP, SIGN))
+
+    def _confirm(self) -> None:
+        if self.tools.tool == CROP:
+            self.crop.apply(self.crop_bar.scope.get_selected())
+        elif self.tools.tool == SIGN:
+            self.signer.apply()
+
+    def select_tool(self, tool: str) -> None:
+        self.tool_buttons[tool].set_active(True)
 
     def _on_highlight_color(self, rgb) -> None:
         self.color_button.set_child(_swatch(rgb))
@@ -398,7 +436,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
                               ("<Control>y", "win.redo"), ("<Control>c", "win.copy"),
                               ("<Control>v", "win.paste"), ("Delete", "win.delete"),
                               ("Escape", "win.tool"),
-                              ("Return", "win.crop-apply"), ("KP_Enter", "win.crop-apply"),
+                              ("Return", "win.confirm"), ("KP_Enter", "win.confirm"),
                               ("KP_Delete", "win.delete")):
             controller.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(accel),
                                                      Gtk.NamedAction.new(action)))

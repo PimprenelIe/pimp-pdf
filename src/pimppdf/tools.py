@@ -22,7 +22,7 @@ from gi.repository import Gdk, GLib, Graphene, Gtk
 from .annotations import (FONTS, PADDING, AddAnnot, DeleteAnnot, EditAnnot, SetFieldValue,
                           app_annot_at, moved_spec, text_spec, widget_at, widget_value)
 
-SELECT, TEXT, HIGHLIGHT, CROP = "select", "text", "highlight", "crop"
+SELECT, TEXT, HIGHLIGHT, CROP, SIGN = "select", "text", "highlight", "crop", "sign"
 
 HIGHLIGHT_COLORS = {
     "Jaune": (1.0, 0.92, 0.23),
@@ -186,6 +186,9 @@ class ToolController:
         crop = getattr(self.window, "crop", None)
         if crop is not None and self.tool == CROP and tool != CROP:
             crop.deactivate()
+        signer = getattr(self.window, "signer", None)
+        if signer is not None and self.tool == SIGN and tool != SIGN:
+            signer.deactivate()
         previous, self.tool = self.tool, tool
         self._drag = None
         if tool != SELECT:
@@ -197,6 +200,9 @@ class ToolController:
         crop_bar = getattr(self.window, "crop_bar", None)
         if crop_bar is not None:
             crop_bar.set_reveal_child(tool == CROP)
+        sign_bar = getattr(self.window, "sign_bar", None)
+        if sign_bar is not None:
+            sign_bar.set_reveal_child(tool == SIGN)
         self._refresh_overlays()
         self._notify()
 
@@ -229,6 +235,8 @@ class ToolController:
     def escape(self) -> bool:
         if self.tool == CROP:
             return self.window.crop.escape()
+        if self.tool == SIGN:
+            return False  # Escape leaves the signature tool (placement dropped)
         if self.editor:
             self.finish_editing()
             return True
@@ -275,6 +283,9 @@ class ToolController:
             return  # the inline editor handles its own events
         if self.tool == CROP:
             self.window.crop.event(kind, page_widget, x, y, gesture)
+            return
+        if self.tool == SIGN:
+            self.window.signer.event(kind, page_widget, x, y, gesture)
             return
         if kind == "motion":
             self._update_cursor(page_widget, page, point)
