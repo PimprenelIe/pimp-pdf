@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import pymupdf
-from gi.repository import Gdk, GLib, GObject, Graphene, Gsk, Gtk
+import math
+
+from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk
 
 from .document import PdfDocument
 from .render import PT_TO_PX, Renderer
@@ -12,6 +14,9 @@ from .render import PT_TO_PX, Renderer
 PAGE_SPACING = 16
 MARGIN = 24
 ZOOM_MIN, ZOOM_MAX = 0.1, 8.0
+# Critically damped spring (no overshoot), response ~0.3 s: stiffness = (2π / response)².
+SPRING_PARAMS = (1.0, 1.0, (2 * math.pi / 0.3) ** 2)
+RUBBER_CONSTANT = 0.55
 ZOOM_STEPS = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0,
               2.5, 3.0, 4.0, 5.0, 6.0, 8.0]
 
@@ -178,6 +183,10 @@ class PageView(Gtk.ScrolledWindow):
 
     def __init__(self):
         super().__init__()
+        self._zoom_anim = None
+        self._zoom_target = 1.0
+        self._scroll_anim = None
+        self._pending_scroll: tuple[float, float] | None = None
         self.document: PdfDocument | None = None
         self.renderer: Renderer | None = None
         self.zoom = 1.0
@@ -203,11 +212,14 @@ class PageView(Gtk.ScrolledWindow):
         scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
         scroll.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         scroll.connect("scroll", self._on_ctrl_scroll)
+        scroll.connect("scroll-begin", lambda *_: self._stop_scroll_anim())
         self.add_controller(scroll)
 
         pinch = Gtk.GestureZoom.new()
-        pinch.connect("begin", lambda *_: setattr(self, "_pinch_base", self.zoom))
-        pinch.connect("scale-changed", lambda g, s: self.set_zoom(self._pinch_base * s))
+        pinch.connect("begin", self._on_pinch_begin)
+        pinch.connect("scale-changed", self._on_pinch_scale)
+        pinch.connect("end", self._on_pinch_end)
+        pinch.connect("cancel", self._on_pinch_end)
         self.add_controller(pinch)
         self._pinch_base = 1.0
         self._visible_source: int | None = None
@@ -250,32 +262,108 @@ class PageView(Gtk.ScrolledWindow):
         self._schedule_visible()
 
     # ---- zoom ---------------------------------------------------------
+    @staticmethod
+    def _animations_on() -> bool:
+        settings = Gtk.Settings.get_default()
+        return bool(settings and settings.get_property("gtk-enable-animations"))
+
+    def _spring(self, start: float, target: float, velocity: float, callback) -> Adw.SpringAnimation:
+        """Spring from the *current* value, carrying the previous velocity."""
+        anim = Adw.SpringAnimation.new(
+            self, start, target, Adw.SpringParams.new(*SPRING_PARAMS),
+            Adw.CallbackAnimationTarget.new(callback))
+        anim.set_initial_velocity(velocity)
+        anim.set_epsilon(1e-3)
+        return anim
+
+    def _stop_zoom_anim(self) -> float:
+        velocity = 0.0
+        if self._zoom_anim is not None:
+            velocity = self._zoom_anim.get_velocity()
+            self._zoom_anim.pause()
+            self._zoom_anim = None
+        return velocity
+
+    def _stop_scroll_anim(self) -> float:
+        velocity = 0.0
+        if self._scroll_anim is not None:
+            velocity = self._scroll_anim.get_velocity()
+            self._scroll_anim.pause()
+            self._scroll_anim = None
+        return velocity
+
     def set_zoom(self, zoom: float, anchor: tuple[float, float] | None = None) -> None:
+        """Immediate zoom (1:1 gestures). Interrupts any running animation."""
+        self._stop_zoom_anim()
         zoom = max(ZOOM_MIN, min(ZOOM_MAX, zoom))
+        self._zoom_target = zoom
+        self._apply_zoom(zoom, anchor)
+
+    def animate_zoom(self, target: float, anchor: tuple[float, float] | None = None) -> None:
+        """Spring to ``target``, restarting from the live value and velocity."""
+        target = max(ZOOM_MIN, min(ZOOM_MAX, target))
+        if not self._animations_on():
+            self.set_zoom(target, anchor)
+            return
+        self._zoom_target = target
+        velocity = self._stop_zoom_anim()
+        anim = self._spring(self.zoom, target, velocity, lambda v: self._apply_zoom(v, anchor))
+        anim.connect("done", lambda *_: setattr(self, "_zoom_anim", None))
+        self._zoom_anim = anim
+        anim.play()
+
+    def _apply_zoom(self, zoom: float, anchor: tuple[float, float] | None = None) -> None:
         if abs(zoom - self.zoom) < 1e-4:
             return
         vadj, hadj = self.get_vadjustment(), self.get_hadjustment()
         ax, ay = anchor if anchor else (hadj.get_page_size() / 2, vadj.get_page_size() / 2)
+        # Chain from the scroll position we already asked for, not the stale adjustment.
+        cur_x, cur_y = self._pending_scroll or (hadj.get_value(), vadj.get_value())
         ratio = zoom / self.zoom
-        new_x = (hadj.get_value() + ax) * ratio - ax
-        new_y = (vadj.get_value() + ay) * ratio - ay
+        new_x = (cur_x + ax) * ratio - ax
+        new_y = (cur_y + ay) * ratio - ay
+        self._pending_scroll = (new_x, new_y)
         self.zoom = zoom
         for page in self.pages:
             page.queue_resize()
         self.emit("zoom-changed", zoom)
 
         def restore():
+            self._pending_scroll = None
             hadj.set_value(new_x)
             vadj.set_value(new_y)
             self._schedule_visible()
             return False
         GLib.idle_add(restore, priority=GLib.PRIORITY_HIGH_IDLE + 20)
 
+    # ---- pinch: 1:1 tracking, rubber band past the limits, spring back ----
+    @staticmethod
+    def _rubberband(overshoot: float, dimension: float = 0.5) -> float:
+        return (overshoot * dimension * RUBBER_CONSTANT) / (dimension + RUBBER_CONSTANT * abs(overshoot))
+
+    def _on_pinch_begin(self, *_):
+        self._stop_zoom_anim()
+        self._pinch_base = self.zoom
+
+    def _on_pinch_scale(self, _gesture, scale: float) -> None:
+        raw = self._pinch_base * scale
+        for bound, sign in ((ZOOM_MAX, 1), (ZOOM_MIN, -1)):
+            over = sign * math.log(raw / bound)  # overshoot in log space (zoom is multiplicative)
+            if over > 0:
+                raw = bound * math.exp(sign * self._rubberband(over))
+                break
+        self._zoom_target = raw
+        self._apply_zoom(raw)
+
+    def _on_pinch_end(self, *_) -> None:
+        if self.zoom > ZOOM_MAX or self.zoom < ZOOM_MIN:
+            self.animate_zoom(max(ZOOM_MIN, min(ZOOM_MAX, self.zoom)))
+
     def zoom_in(self) -> None:
-        self.set_zoom(next((s for s in ZOOM_STEPS if s > self.zoom + 1e-3), ZOOM_MAX))
+        self.animate_zoom(next((s for s in ZOOM_STEPS if s > self._zoom_target + 1e-3), ZOOM_MAX))
 
     def zoom_out(self) -> None:
-        self.set_zoom(next((s for s in reversed(ZOOM_STEPS) if s < self.zoom - 1e-3), ZOOM_MIN))
+        self.animate_zoom(next((s for s in reversed(ZOOM_STEPS) if s < self._zoom_target - 1e-3), ZOOM_MIN))
 
     def _max_page_pt(self) -> tuple[float, float]:
         if not self.document or not self.document.page_count:
@@ -285,10 +373,11 @@ class PageView(Gtk.ScrolledWindow):
 
     def zoom_fit_width(self) -> None:
         width = self.get_width() - 2 * MARGIN - 16
-        self.set_zoom(width / (self._max_page_pt()[0] * PT_TO_PX))
+        self.animate_zoom(width / (self._max_page_pt()[0] * PT_TO_PX))
 
     def zoom_fit_page(self) -> None:
         w, h = self._max_page_pt()
+        # Fit-page needs the final layout to scroll to the page: apply it immediately.
         self.set_zoom(min((self.get_width() - 2 * MARGIN) / (w * PT_TO_PX),
                           (self.get_height() - 2 * MARGIN) / (h * PT_TO_PX)))
         GLib.idle_add(lambda: self.scroll_to_page(self.current_page) and False)
@@ -307,17 +396,29 @@ class PageView(Gtk.ScrolledWindow):
                 if point[0]:
                     anchor = (point[1].x, point[1].y)
         factor = 1.1 ** (-dy) if abs(dy) < 5 else (1.25 if dy < 0 else 0.8)
-        self.set_zoom(self.zoom * factor, anchor)
+        self.set_zoom(self._zoom_target * factor if self._zoom_anim else self.zoom * factor, anchor)
         return True
 
     # ---- navigation ---------------------------------------------------
-    def scroll_to_page(self, index: int) -> bool:
+    def scroll_to_page(self, index: int, animate: bool = False) -> bool:
         if not (0 <= index < len(self.pages)):
             return False
         ok, point = self.pages[index].compute_point(self.box, Graphene.Point().init(0, 0))
         if ok:
-            self.get_vadjustment().set_value(point.y + MARGIN - PAGE_SPACING / 2)
+            self._scroll_to(point.y + MARGIN - PAGE_SPACING / 2, animate)
         return True
+
+    def _scroll_to(self, target: float, animate: bool) -> None:
+        vadj = self.get_vadjustment()
+        velocity = self._stop_scroll_anim()
+        target = max(vadj.get_lower(), min(target, vadj.get_upper() - vadj.get_page_size()))
+        if not (animate and self._animations_on()):
+            vadj.set_value(target)
+            return
+        anim = self._spring(vadj.get_value(), target, velocity, vadj.set_value)
+        anim.connect("done", lambda *_: setattr(self, "_scroll_anim", None))
+        self._scroll_anim = anim
+        anim.play()
 
     def page_origin_in(self, widget: Gtk.Widget, index: int | None = None):
         """Top-left of a page in ``widget`` coordinates (or None)."""

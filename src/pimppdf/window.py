@@ -178,7 +178,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         content.append(self.ruler)
 
         self.sidebar = ThumbnailSidebar(self.run_command)
-        self.sidebar.connect("page-activated", lambda _s, i: self.view.scroll_to_page(i))
+        self.sidebar.connect("page-activated", lambda _s, i: self.view.scroll_to_page(i, animate=True))
 
         # right-hand side: transcription panel (docked) next to the document
         # The pane's end child is a permanent slot: removing a child from a GtkPaned
@@ -229,8 +229,12 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self._update_state()
 
     # ---- helpers ---------------------------------------------------------
-    def toast(self, text: str) -> None:
-        self.toasts.add_toast(Adw.Toast(title=text, timeout=2))
+    def toast(self, text: str, undo: bool = False) -> None:
+        toast = Adw.Toast(title=text, timeout=5 if undo else 2)
+        if undo:
+            toast.set_button_label("Annuler")
+            toast.set_action_name("win.undo")
+        self.toasts.add_toast(toast)
 
     def error(self, heading: str, body: str) -> None:
         dialog = Adw.AlertDialog(heading=heading, body=body)
@@ -378,7 +382,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self._add("delete", self.delete_pages)
         self._add("zoom-in", self.view.zoom_in)
         self._add("zoom-out", self.view.zoom_out)
-        self._add("zoom-reset", lambda: self.view.set_zoom(1.0))
+        self._add("zoom-reset", lambda: self.view.animate_zoom(1.0))
         self._add("zoom-fit-width", self.view.zoom_fit_width)
         self._add("zoom-fit-page", self.view.zoom_fit_page)
         self._add("toggle-sidebar", lambda: self.split.set_show_sidebar(not self.split.get_show_sidebar()))
@@ -554,7 +558,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
             self.run_command(command)
             debug.log("paste at", at, "pages", command.count)
             self.sidebar.select_pages(list(range(at, at + command.count)))
-            self.view.scroll_to_page(at)
+            self.view.scroll_to_page(at, animate=True)
         clipboard.read_clipboard_pages(self.get_clipboard(), got)
 
     def rotate_pages(self, delta: int) -> None:
@@ -575,7 +579,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.run_command(DeletePages(pages))
         nxt = min(pages[0], self.document.page_count - 1)
         self.sidebar.select_pages([nxt])
-        self.toast(f"{len(pages)} page(s) supprimée(s) — Ctrl+Z pour annuler")
+        self.toast(f"{len(pages)} page(s) supprimée(s)", undo=True)
 
     # ---- closing ---------------------------------------------------------
     def _on_close_request(self, _win) -> bool:
