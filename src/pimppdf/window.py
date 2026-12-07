@@ -135,7 +135,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.tool_strip.append(strip_button("image-x-generic-symbolic", "Calque SVG",
                                             "Superposer un SVG aux pages (affichage seulement)",
                                             "win.svg-overlay"))
-        self.tool_strip.append(strip_button("format-text-plaintext-symbolic", "Markdown",
+        self.tool_strip.append(strip_button("format-text-plaintext-symbolic", "Transcription",
                                             "Transcrire en Markdown (Ctrl+Maj+M)", "win.transcribe"))
         prod_menu = Gio.Menu()
         prod_menu.append("Préparation pour l'imprimeur…", "win.preflight")
