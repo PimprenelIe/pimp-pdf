@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import pymupdf
 from gi.repository import Gdk, Graphene, Pango
 
-from . import forms
+from . import form_builder, forms
 
 PAD = 3.5          # text inset inside a field, in page points
 BAR = 7.0          # scrollbar height, in px
@@ -28,6 +28,10 @@ def _rgba(r, g, b, a=1.0) -> Gdk.RGBA:
 READONLY_TINT = _rgba(0.45, 0.45, 0.45, 0.22)
 REQUIRED_RED = _rgba(0.86, 0.1, 0.1)
 COMB_LINE = _rgba(0, 0, 0, 0.4)
+FAMILIES = {"Helv": "Helvetica, Liberation Sans, Arial, sans-serif",
+            "TiRo": "Times New Roman, Liberation Serif, Times, serif",
+            "Cour": "Courier New, Liberation Mono, Courier, monospace"}
+LABEL_COLOR = _rgba(0.2, 0.3, 0.5, 0.55)
 BAR_TRACK = _rgba(0, 0, 0, 0.08)
 BAR_THUMB = _rgba(0, 0, 0, 0.38)
 
@@ -49,6 +53,16 @@ class Info:
     bordered: bool = True
     multiline: bool = False
     star: tuple | None = None   # where the required asterisk goes (a radio group gets one)
+    label: str = ""             # the field's label (/TU), shown by the "labels" display option
+    name: str = ""
+    option: str = ""            # radio button: its own text
+    radio: bool = False
+    font: str = "Helv"
+
+
+def _caption(label: str, name: str) -> str:
+    """Watermark text: the label and the technical name, to read both at a glance."""
+    return f"{label} · {name}" if label and label != name else (label or name)
 
 
 class FormLayer:
@@ -80,11 +94,18 @@ class FormLayer:
                 forms.overflows(w), str(w.field_value or ""),
                 w.text_fontsize or w.rect.height * 0.7, forms.fill_color(w),
                 tuple(w.text_color) if w.text_color and len(w.text_color) == 3 else (0.1, 0.1, 0.1))
-            info.draw = forms.draws_text(w)
+            # a field without background shows the page's own rendering of its value
+            info.draw = forms.draws_text(w) and bool(w.fill_color)
+            info.font = w.text_font or "Helv"
             info.align = forms.alignment(document.doc, w)
             info.bordered = bool(w.border_color)
             info.multiline = bool(w.field_flags & forms.FLAG_MULTILINE)
             info.star = tuple(w.rect) if required else None
+            info.label = form_builder.field_label(document.doc, w)
+            info.name = w.field_name
+            if w.field_type == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON:
+                info.radio = True
+                info.option = form_builder.option_text(document.doc, w)
             infos.append(info)
         # one asterisk per radio group, after the group
         groups: dict[str, list[tuple[Info, pymupdf.Widget]]] = {}
@@ -144,7 +165,10 @@ class FormLayer:
         document = self.view.document
         if document is None or not document.doc.is_form_pdf:
             return
-        for info in self.fields(page_widget.index):
+        infos = self.fields(page_widget.index)
+        if getattr(self.view, "show_field_labels", False):
+            self._labels(page_widget, snapshot, infos)
+        for info in infos:
             box = page_widget.to_widget(info.rect)
             if info.draw:
                 self._field_text(page_widget, snapshot, box, info)
@@ -155,6 +179,45 @@ class FormLayer:
                 snapshot.append_color(COMB_LINE, Graphene.Rect().init(x - 0.5, box.get_y(), 1, box.get_height()))
             if info.missing and info.star:
                 self._asterisk(page_widget, snapshot, page_widget.to_widget(info.star))
+
+    def _labels(self, page_widget, snapshot, infos: list[Info]) -> None:
+        """Watermark labels, outside the fields: under each one, flush right. A radio button
+        shows its own text on its right; the group's label goes under the group.
+        Painted on the view only, so never part of the saved PDF."""
+        scale = page_widget.scale
+        groups: dict[str, list[Info]] = {}
+        for info in infos:
+            if info.radio:
+                groups.setdefault(info.name, []).append(info)
+                self._tag(page_widget, snapshot, page_widget.to_widget(info.rect), info.option, scale,
+                          beside=True)
+            else:
+                self._tag(page_widget, snapshot, page_widget.to_widget(info.rect),
+                          _caption(info.label, info.name), scale)
+        for members in groups.values():
+            union = pymupdf.Rect(members[0].rect)
+            for info in members[1:]:
+                union |= pymupdf.Rect(info.rect)
+            self._tag(page_widget, snapshot, page_widget.to_widget(tuple(union)),
+                      _caption(members[0].label, members[0].name), scale)
+
+    @staticmethod
+    def _tag(page_widget, snapshot, box, text: str, scale: float, beside: bool = False) -> None:
+        if not text:
+            return
+        layout = page_widget.create_pango_layout(text)
+        font = Pango.FontDescription.from_string("Sans")
+        font.set_absolute_size(min(max(8.0 * scale, 8.0), 16.0) * Pango.SCALE)
+        layout.set_font_description(font)
+        width, height = layout.get_pixel_size()
+        if beside:
+            x, y = box.get_x() + box.get_width() + 4, box.get_y() + (box.get_height() - height) / 2
+        else:
+            x, y = box.get_x() + box.get_width() - width, box.get_y() + box.get_height() + 1
+        snapshot.save()
+        snapshot.translate(Graphene.Point().init(x, y))
+        snapshot.append_layout(layout, LABEL_COLOR)
+        snapshot.restore()
 
     def _field_text(self, page_widget, snapshot, box, info: Info) -> None:
         """Paint a field's value with Pango (as sharp as the interface), over the page image.
@@ -168,7 +231,7 @@ class FormLayer:
         snapshot.push_clip(inner)
         snapshot.append_color(_rgba(*info.fill), inner)
         layout = page_widget.create_pango_layout(info.text)
-        font = Pango.FontDescription.from_string("Helvetica, Liberation Sans, Arial, sans-serif")
+        font = Pango.FontDescription.from_string(FAMILIES.get(info.font, FAMILIES["Helv"]))
         font.set_absolute_size(info.size * scale * Pango.SCALE)
         layout.set_font_description(font)
         text_w = box.get_width() - 2 * PAD * scale

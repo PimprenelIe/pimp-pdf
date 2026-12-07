@@ -24,7 +24,7 @@ from . import forms
 from .annotations import (FONTS, PADDING, AddAnnot, DeleteAnnot, EditAnnot, ResetForm, SetFieldValue,
                           app_annot_at, find_widget, moved_spec, text_spec, widget_at, widget_value)
 
-SELECT, TEXT, HIGHLIGHT, CROP, SIGN = "select", "text", "highlight", "crop", "sign"
+SELECT, TEXT, HIGHLIGHT, CROP, SIGN, FIELD = "select", "text", "highlight", "crop", "sign", "field"
 
 HIGHLIGHT_COLORS = {
     "Jaune": (1.0, 0.92, 0.23),
@@ -199,6 +199,9 @@ class ToolController:
         signer = getattr(self.window, "signer", None)
         if signer is not None and self.tool == SIGN and tool != SIGN:
             signer.deactivate()
+        builder = getattr(self.window, "field_builder", None)
+        if builder is not None and self.tool == FIELD and tool != FIELD:
+            builder.deactivate()
         previous, self.tool = self.tool, tool
         self._drag = None
         if tool != SELECT:
@@ -207,6 +210,10 @@ class ToolController:
             self.selected = None
             if crop is not None and previous != CROP:
                 crop.activate()
+        if tool == FIELD:
+            self.selected = None
+            if builder is not None and previous != FIELD:
+                builder.activate()
         crop_bar = getattr(self.window, "crop_bar", None)
         if crop_bar is not None:
             crop_bar.set_reveal_child(tool == CROP)
@@ -241,6 +248,8 @@ class ToolController:
             self.text_selection = None
         if self.tool == CROP:
             self.window.crop.document_changed()
+        if self.tool == FIELD:
+            self.window.field_builder.document_changed()
         self._refresh_overlays()
         self._notify()
 
@@ -249,6 +258,8 @@ class ToolController:
             return self.window.crop.escape()
         if self.tool == SIGN:
             return False  # Escape leaves the signature tool (placement dropped)
+        if self.tool == FIELD:
+            return self.window.field_builder.escape()
         if self.editor:
             self.finish_editing()
             return True
@@ -279,6 +290,9 @@ class ToolController:
         if self.tool == CROP:
             for index, extra in self.window.crop.overlay_items().items():
                 items.setdefault(index, []).extend(extra)
+        if self.tool == FIELD:
+            for index, extra in self.window.field_builder.overlay_items().items():
+                items.setdefault(index, []).extend(extra)
         for index in pages | set(items):
             self.view.set_overlay(index, items.get(index))
 
@@ -298,6 +312,9 @@ class ToolController:
             return
         if self.tool == SIGN:
             self.window.signer.event(kind, page_widget, x, y, gesture)
+            return
+        if self.tool == FIELD:
+            self.window.field_builder.event(kind, page_widget, x, y, n_press, gesture)
             return
         if kind == "motion":
             self._update_cursor(page_widget, page, point)
@@ -483,6 +500,8 @@ class ToolController:
             self._refresh_overlays()
 
     def delete_selected(self) -> bool:
+        if self.tool == FIELD:
+            return self.window.field_builder.delete_selected()
         spec = self.selected_spec()
         if spec and not self.editor:
             index, nm = self.selected

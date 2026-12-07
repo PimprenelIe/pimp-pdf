@@ -200,6 +200,7 @@ class PageView(Gtk.ScrolledWindow):
         # objects with snapshot_page(page_widget, snapshot), drawn above the page
         self.layers: list = []
         self.guides = {"show": False, "bleed_mm": 3.0, "safety_mm": 5.0}
+        self.show_field_labels = False  # watermark labels under form fields (screen only)
         self.tool_controller = None  # set by the window (pimppdf.tools.ToolController)
         self.add_css_class("page-view")
 

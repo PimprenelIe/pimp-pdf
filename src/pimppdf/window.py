@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import traceback
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
@@ -15,13 +16,14 @@ from .footer import Footer
 from .form_layer import FormLayer
 from .page_view import PageView
 from .crop import CropBar, CropController
+from .form_builder_ui import BIG_STEP, STEP, FieldBuilderController, FieldPanel
 from .svg_overlay import SvgLayer, SvgOverlayDialog
 from .signature import SignatureController, SignBar, SignMenuButton
 from .printing import print_document
 from .ruler import CmRuler
 from .production import GrayscaleDialog, MarksDialog, PreflightDialog, TranscribePanel
 from .thumbnails import ThumbnailSidebar
-from .tools import CROP, HIGHLIGHT, SELECT, SIGN, TEXT, TextStyleBar, ToolController, _swatch, color_menu
+from .tools import CROP, FIELD, HIGHLIGHT, SELECT, SIGN, TEXT, TextStyleBar, ToolController, _swatch, color_menu
 
 DEFAULT_ZOOM = 1.25  # zoom applied when a document is opened
 
@@ -62,6 +64,9 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         section.append("Enregistrer", "win.save")
         section.append("Enregistrer sous…", "win.save-as")
         section.append("Imprimer…", "win.print")
+        menu.append_section(None, section)
+        section = Gio.Menu()
+        section.append("Afficher les libellés des champs", "win.show-field-labels")
         menu.append_section(None, section)
         section = Gio.Menu()
         section.append("Raccourcis clavier", "app.shortcuts")
@@ -129,6 +134,13 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.tool_strip.append(rotate)
 
         self.tool_strip.append(Gtk.Box(hexpand=True))
+        # the field tool opens a panel on the right, so its button sits on the right too
+        field_button = strip_button("list-add-symbolic", "Champ", "Créer des champs de formulaire (panneau à droite)",
+                                    toggle=True)
+        field_button.set_group(group)
+        field_button.connect("toggled", self._on_tool_toggled, FIELD)
+        self.tool_buttons[FIELD] = field_button
+        self.tool_strip.append(field_button)
 
         self.sign_menu = SignMenuButton(self)
         self.tool_strip.append(self.sign_menu)
@@ -158,6 +170,8 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.tools = ToolController(self)
         self.crop = CropController(self)
         self.crop_bar = CropBar(self.crop)
+        self.field_builder = FieldBuilderController(self)
+        self.field_panel: FieldPanel | None = None
         self.signer = SignatureController(self)
         self.sign_bar = SignBar(self.signer)
         self.svg_layer = SvgLayer(self.view)
@@ -250,6 +264,7 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         try:
             self.document.history.push(command)
         except Exception as exc:  # noqa: BLE001
+            debug.log("command failed:", type(command).__name__, traceback.format_exc())
             self.error("Opération impossible", str(exc))
 
     # ---- document lifecycle ---------------------------------------------
@@ -295,6 +310,8 @@ class PimpPdfWindow(Adw.ApplicationWindow):
 
     # ---- transcription panel ------------------------------------------------
     def toggle_transcription(self) -> None:
+        if self.tools.tool == FIELD:
+            self.select_tool_select()  # the field panel leaves the shared slot
         panel = self.transcription
         if panel is None:
             panel = self.transcription = TranscribePanel(self)
@@ -409,12 +426,56 @@ class PimpPdfWindow(Adw.ApplicationWindow):
             self.view.redraw()
         guides.connect("activate", toggle_guides)
         self.add_action(guides)
+        labels = Gio.SimpleAction.new_stateful("show-field-labels", None, GLib.Variant.new_boolean(False))
+
+        def toggle_labels(action, _param):
+            value = not action.get_state().get_boolean()
+            action.set_state(GLib.Variant.new_boolean(value))
+            self.view.show_field_labels = value
+            self.view.redraw()
+        labels.connect("activate", toggle_labels)
+        self.add_action(labels)
 
     # ---- tools -------------------------------------------------------------
     def _on_tool_toggled(self, button, tool) -> None:
         if button.get_active() and hasattr(self, "tools"):
             self.tools.set_tool(tool)
             self._update_crop_action()
+            if tool == FIELD:
+                self.show_field_panel()
+            else:
+                self.hide_field_panel()
+            self.update_field_actions()
+
+    def select_tool_select(self) -> None:
+        self.tool_buttons[SELECT].set_active(True)
+
+    # ---- field panel (docked on the right, shares the slot of the transcription) ---------
+    def show_field_panel(self) -> None:
+        if self.field_panel is None:
+            self.field_panel = FieldPanel(self, self.field_builder)
+        if self.field_panel.get_parent() is not None:
+            return
+        if self.transcription is not None:
+            self.hide_transcription()
+        self.panel_slot.append(self.field_panel)
+        self.panel_slot.set_visible(True)
+        width = self.paned.get_width()
+        if width > 0:
+            self.paned.set_position(max(width - self.field_panel.WIDTH, width // 2))
+
+    def hide_field_panel(self) -> None:
+        panel = self.field_panel
+        if panel is None or panel.get_parent() is not self.panel_slot:
+            return
+        self.view.grab_focus()  # never remove the focused widget from the pane
+        self.panel_slot.set_visible(False)
+        self.panel_slot.remove(panel)
+
+    def update_field_actions(self) -> None:
+        """Arrow keys move the selected field only in field mode (else they scroll)."""
+        self._field_keys = (self.document is not None and self.tools.tool == FIELD
+                            and self.field_builder.selected is not None)
 
     def _update_crop_action(self) -> None:
         # Enter confirms a crop / a signature; with other tools the key passes through
@@ -448,6 +509,20 @@ class PimpPdfWindow(Adw.ApplicationWindow):
             controller.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(accel),
                                                      Gtk.NamedAction.new(action)))
         self.add_controller(controller)
+        # arrow keys move the selected field; capture phase so the page view does not scroll
+        self._field_keys = False
+        arrows = Gtk.ShortcutController(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        for key, (dx, dy) in (("Left", (-1, 0)), ("Right", (1, 0)), ("Up", (0, -1)), ("Down", (0, 1))):
+            for mods, step in (("", STEP), ("<Shift>", BIG_STEP)):
+                def move(_widget, _args, dx=dx, dy=dy, step=step):
+                    focus = self.get_focus()
+                    if not self._field_keys or isinstance(focus, (Gtk.Editable, Gtk.TextView)) \
+                            or self.field_builder.dialog_open:
+                        return False
+                    return self.field_builder.nudge(dx * step, dy * step)
+                arrows.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(mods + key),
+                                                     Gtk.CallbackAction.new(move)))
+        self.add_controller(arrows)
 
     def _setup_file_drop(self) -> None:
         target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
