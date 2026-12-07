@@ -16,3 +16,4 @@ __pycache__/
 # Flatpak builds
 /build-flatpak/
 *.flatpak
+/debian/debhelper-build-stamp
