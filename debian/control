@@ -10,8 +10,14 @@ Package: pimp-pdf
 Architecture: all
 Depends: ${misc:Depends}, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.8), python3-pymupdf (>= 1.24.13), python3-pikepdf, python3-numpy, python3-cryptography, ghostscript, fontconfig
 Recommends: fonts-liberation, fonts-urw-base35
-
 Description: lecteur et éditeur de PDF pour GNOME
- Pimp Pdf lit les PDF, permet de réorganiser, copier, dupliquer, renommer
- et supprimer des pages par glisser-déposer, de réduire la taille du fichier
- et d'imprimer, avec annulation complète.
+ Pimp Pdf lit les PDF et permet de réorganiser, copier, dupliquer, renommer,
+ pivoter, recadrer et supprimer des pages par glisser-déposer, avec
+ annulation complète.
+ .
+ Il permet aussi de remplir les formulaires, d'ajouter du texte et du
+ surlignage, de signer, de transcrire en Markdown et de réappliquer les
+ corrections au PDF, de préparer un fichier pour l'imprimeur (CMJN, fond
+ perdu, mires) et de superposer un calque SVG.
+ .
+ La signature numérique PAdES nécessite le module Python pyHanko.

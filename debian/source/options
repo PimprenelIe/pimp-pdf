@@ -1,0 +1,11 @@
+# keep the source package to the project itself (no local build output)
+tar-ignore
+tar-ignore = build-flatpak
+tar-ignore = .flatpak-builder
+tar-ignore = repo
+tar-ignore = *.flatpak
+tar-ignore = .idea
+tar-ignore = __pycache__
+tar-ignore = .pytest_cache
+tar-ignore = build
+tar-ignore = _build

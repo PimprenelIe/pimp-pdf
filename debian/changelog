@@ -1,5 +1,7 @@
-pimp-pdf (0.1.0-1) unstable; urgency=medium
+pimp-pdf (0.1.0~ppa1) resolute; urgency=medium
 
-  * Première version : lecture, réorganisation, compression, impression.
+  * Première version : lecture et réorganisation des pages, formulaires,
+    texte et surlignage, transcription Markdown, signatures, préparation
+    pour l'imprimeur, calque SVG, pivot et recadrage.
 
- -- Nicolas VINCENT <nicolas.vincent@ensem.org>  Thu, 03 Dec 2026 12:00:00 +0100
+ -- Nicolas VINCENT <nicolas.vincent@ensem.org>  Mon, 07 Dec 2026 09:25:27 +0100
