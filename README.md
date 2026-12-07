@@ -4,8 +4,36 @@ Lecteur et éditeur de PDF pour GNOME (GTK 4 / libadwaita, Python, PyMuPDF).
 
 ## Installation
 
-Pimp Pdf est distribué sous forme de fichier Flatpak, qui fonctionne sur la plupart des
-distributions Linux (PC x86_64).
+### Ubuntu 26.04 : dépôt PPA (recommandé)
+
+```bash
+sudo add-apt-repository ppa:pimprenelle54/pimp-pdf
+sudo apt install pimp-pdf
+```
+
+Les mises à jour arrivent ensuite avec celles du système (`sudo apt upgrade`).
+Désinstaller : `sudo apt remove pimp-pdf`.
+
+### Ubuntu 26.04 : paquet .deb
+
+Sans ajouter le dépôt, télécharger `pimp-pdf_<version>_all.deb` dans
+[Releases](https://github.com/PimprenelIe/pimp-pdf/releases), puis depuis le dossier de téléchargement :
+
+```bash
+sudo apt install ./pimp-pdf_*_all.deb
+```
+
+`apt` installe aussi les dépendances (GTK 4, libadwaita, PyMuPDF, Ghostscript…). Le paquet vise
+Ubuntu 26.04 ; sur une version plus ancienne, préférer le Flatpak. Les mises à jour ne sont pas
+automatiques : installer le nouveau `.deb` de la même façon.
+
+La certification numérique (signature PAdES) demande en plus pyHanko, absent des dépôts Ubuntu :
+`pip install --user --break-system-packages pyhanko`.
+
+### Autres distributions : Flatpak
+
+Le fichier Flatpak fonctionne sur la plupart des distributions Linux (PC x86_64), certification
+comprise.
 
 1. Si Flatpak n'est pas encore installé (Ubuntu, Debian…) :
 
@@ -75,6 +103,14 @@ Certification numérique (signature PAdES) : nécessite pyHanko, absent des dép
    flatpak build-bundle repo pimp-pdf-0.1.0-x86_64.flatpak io.github.PimprenelIe.PimpPdf --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
    ```
 
-3. Sur GitHub : *Releases → Draft a new release*, tag `v0.1.0`, joindre le fichier `.flatpak`, publier.
+3. Paquet Debian (le `.deb` est créé dans le dossier parent) :
+
+   ```bash
+   dpkg-buildpackage -us -uc -b
+   cp ../pimp-pdf_0.1.0~ppa1_all.deb ../pimp-pdf_0.1.0_all.deb
+   ```
+
+4. Sur GitHub : *Releases → Draft a new release*, tag `v0.1.0`, joindre le fichier `.flatpak` et le
+   `.deb`, publier.
 
 Licence : AGPL-3.0-or-later — © 2026 Nicolas VINCENT
