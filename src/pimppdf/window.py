@@ -12,6 +12,7 @@ from .commands import DeletePages, InsertPages, RotatePages
 from .compress_dialog import CompressDialog
 from .document import PdfDocument
 from .footer import Footer
+from .form_layer import FormLayer
 from .page_view import PageView
 from .crop import CropBar, CropController
 from .svg_overlay import SvgLayer, SvgOverlayDialog
@@ -161,6 +162,8 @@ class PimpPdfWindow(Adw.ApplicationWindow):
         self.sign_bar = SignBar(self.signer)
         self.svg_layer = SvgLayer(self.view)
         self.view.layers.append(self.svg_layer)
+        self.form_layer = FormLayer(self.view)
+        self.view.layers.append(self.form_layer)
         self.view.tool_controller = self.tools
         self.text_bar = TextStyleBar(self.tools)
         self.view.connect("zoom-changed", lambda *_: self.tools.editor and self.tools.editor.apply_style())

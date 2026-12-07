@@ -8,11 +8,13 @@ reliably through undo/redo, even though re-creation changes their xref.
 
 from __future__ import annotations
 
+import base64
 import json
 import uuid
 
 import pymupdf
 
+from . import forms
 from .document import PdfDocument
 from .history import Command
 
@@ -46,6 +48,11 @@ def create_annot(page: pymupdf.Page, spec: dict, nm: str) -> pymupdf.Annot:
                                         text_color=tuple(spec["color"]), align=spec.get("align", 0))
         annot.set_border(width=0)
         annot.update(fontsize=spec["fontsize"], text_color=tuple(spec["color"]))
+    elif kind == "signature":
+        rect = pymupdf.Rect(spec["rect"])
+        sheet = pymupdf.open(stream=base64.b64decode(spec["data"]), filetype="pdf")[0]
+        zoom = min(max(rect.width * 4 / max(sheet.rect.width, 1), 1.0), 8.0)  # stays sharp when zoomed
+        annot = page.add_stamp_annot(rect, stamp=sheet.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=True))
     elif kind == "highlight":
         quads = [pymupdf.Rect(r).quad for r in spec["rects"]]
         annot = page.add_highlight_annot(quads=quads)
@@ -102,7 +109,7 @@ def app_annot_at(page: pymupdf.Page, point: pymupdf.Point, kinds=("text", "highl
     for annot in reversed(list(page.annots())):
         spec = annot_spec(page, annot)
         if spec and spec["kind"] in kinds:
-            rects = [spec["rect"]] if spec["kind"] == "text" else spec["rects"]
+            rects = spec["rects"] if spec["kind"] == "highlight" else [spec["rect"]]
             if any(pymupdf.Rect(r).contains(point) for r in rects):
                 return annot.info.get("id"), spec
     return None
@@ -125,7 +132,7 @@ class AddAnnot(Command):
         self.index = index
         self.spec = spec
         self.nm = f"pimp-{uuid.uuid4().hex[:12]}"
-        self.label = "Ajouter un texte" if spec["kind"] == "text" else "Surligner"
+        self.label = {"text": "Ajouter un texte", "signature": "Signer"}.get(spec["kind"], "Surligner")
 
     def do(self, document: PdfDocument) -> None:
         create_annot(document.doc[self.index], self.spec, self.nm)
@@ -202,7 +209,8 @@ def set_widget_value(page: pymupdf.Page, xref: int, value) -> None:
     elif widget.field_type == pymupdf.PDF_WIDGET_TYPE_CHECKBOX:
         widget.field_value = widget.on_state() if value else "Off"
     else:
-        widget.field_value = value
+        forms.set_value(widget, value)
+        return
     widget.update()
 
 
@@ -218,17 +226,30 @@ class SetFieldValue(Command):
     def __init__(self, index: int, xref: int, new_value):
         self.index, self.xref, self.new = index, xref, new_value
         self.old = None
+        self.name = ""
+        self._toggle = False
         self._radio_group: list[tuple[int, bool]] = []
+        self._touched: set[int] = {index}
+
+    def _refresh(self, document: PdfDocument, value) -> None:
+        """Keep same-named fields and calculated fields in step, then invalidate pages."""
+        if not self._toggle:
+            self._touched |= forms.propagate(document.doc, self.xref, self.name, value)
+        self._touched |= forms.recalculate(document.doc)
+        for index in self._touched:
+            document.touch(index)
 
     def do(self, document: PdfDocument) -> None:
         page = document.doc[self.index]
         widget = find_widget(page, self.xref)
         self.old = widget_value(widget)
+        self.name = widget.field_name
+        self._toggle = widget.field_type in forms.TOGGLES
         if widget.field_type == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON:
             self._radio_group = [(w.xref, widget_value(w)) for w in page.widgets()
                                  if w.field_name == widget.field_name]
         set_widget_value(page, self.xref, self.new)
-        document.touch(self.index)
+        self._refresh(document, self.new)
 
     def undo(self, document: PdfDocument) -> None:
         page = document.doc[self.index]
@@ -240,4 +261,43 @@ class SetFieldValue(Command):
                 set_widget_value(page, self.xref, False)
         else:
             set_widget_value(page, self.xref, self.old)
-        document.touch(self.index)
+        self._refresh(document, self.old)
+
+
+class ResetForm(Command):
+    """Put every field back to its default value (one undo step)."""
+
+    label = "Réinitialiser le formulaire"
+
+    def __init__(self):
+        self._subs: list[SetFieldValue] = []
+        self._radios: list[tuple[int, int]] = []
+
+    def do(self, document: PdfDocument) -> None:
+        self._subs, self._radios = [], []
+        doc = document.doc
+        todo = []
+        for page in doc:
+            for w in page.widgets():
+                todo.append((page.number, w.xref, w.field_type, widget_value(w),
+                             forms.default_value(doc, w)))
+        for index, xref, ftype, value, default in todo:
+            if ftype == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON and value:
+                forms.clear_radio_group(doc, xref)
+                self._radios.append((index, xref))
+                document.touch(index)
+            elif ftype == pymupdf.PDF_WIDGET_TYPE_CHECKBOX and value:
+                self._push(document, SetFieldValue(index, xref, False))
+            elif ftype in (pymupdf.PDF_WIDGET_TYPE_TEXT, *forms.CHOICES) and (value or "") != default:
+                self._push(document, SetFieldValue(index, xref, default))
+
+    def _push(self, document: PdfDocument, sub: SetFieldValue) -> None:
+        sub.do(document)
+        self._subs.append(sub)
+
+    def undo(self, document: PdfDocument) -> None:
+        for sub in reversed(self._subs):
+            sub.undo(document)
+        for index, xref in self._radios:
+            set_widget_value(document.doc[index], xref, True)
+            document.touch(index)

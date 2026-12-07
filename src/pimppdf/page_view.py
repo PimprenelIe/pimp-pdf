@@ -53,6 +53,9 @@ class PageWidget(Gtk.Widget):
         motion = Gtk.EventControllerMotion.new()
         motion.connect("motion", lambda _m, x, y: view._tool_event("motion", self, x, y, 0, None))
         self.add_controller(motion)
+        hscroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.BOTH_AXES)
+        hscroll.connect("scroll", lambda c, dx, dy: view._field_scroll(self, c, dx, dy))
+        self.add_controller(hscroll)
 
     # ---- coordinates --------------------------------------------------
     @property
@@ -420,6 +423,19 @@ class PageView(Gtk.ScrolledWindow):
         self._scroll_anim = anim
         anim.play()
 
+    def reveal_rect(self, index: int, rect) -> None:
+        """Scroll just enough to bring a page rectangle (page points) into view."""
+        if not (0 <= index < len(self.pages)):
+            return
+        page = self.pages[index]
+        box = page.to_widget(rect)
+        ok, point = page.compute_point(self, Graphene.Point().init(box.get_x(), box.get_y()))
+        vadj = self.get_vadjustment()
+        size = vadj.get_page_size()
+        if ok and (point.y < 60 or point.y + box.get_height() > size - 60):
+            self._stop_scroll_anim()
+            vadj.set_value(vadj.get_value() + point.y - size / 3)
+
     def page_origin_in(self, widget: Gtk.Widget, index: int | None = None):
         """Top-left of a page in ``widget`` coordinates (or None)."""
         index = self.current_page if index is None else index
@@ -477,6 +493,12 @@ class PageView(Gtk.ScrolledWindow):
     def _tool_event(self, kind: str, page: PageWidget, x: float, y: float, n_press: int, gesture):
         if self.tool_controller and self.document and page.index < self.document.page_count:
             self.tool_controller.event(kind, page, x, y, n_press, gesture)
+
+    def _field_scroll(self, page: PageWidget, controller, dx: float, dy: float) -> bool:
+        """Sideways wheel (or Shift + wheel) over a clipped text field scrolls its text."""
+        if not self.tool_controller or not self.document or page.index >= self.document.page_count:
+            return False
+        return self.tool_controller.field_scroll(page, controller, dx, dy)
 
     def _tool_drag(self, page: PageWidget, gesture, dx: float, dy: float, end: bool):
         ok, sx, sy = gesture.get_start_point()

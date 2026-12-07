@@ -8,6 +8,7 @@ as images. The stamp is made permanent in the page content.
 
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import subprocess
@@ -18,7 +19,6 @@ import numpy as np
 import pymupdf
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk
 
-from .commands import ReplaceDocument
 
 MM = 72 / 25.4
 DEFAULT_WIDTH_MM = 50
@@ -226,9 +226,10 @@ class SignatureDialog(Adw.Dialog):
 
     __gtype_name__ = "PimpPdfSignatureDialog"
 
-    def __init__(self, window):
+    def __init__(self, window, field: tuple[int, pymupdf.Rect] | None = None):
         super().__init__(title="Nouvelle signature", content_width=560)
         self.window = window
+        self.field = field  # signature field the result is meant for (page index, visual rect)
         self.image_path: str | None = None
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
@@ -361,7 +362,7 @@ class SignatureDialog(Adw.Dialog):
             self.banner.set_revealed(True)
             return
         self.close()
-        self.window.signer.start(path)
+        self.window.signer.start(path, self.field)
 
 
 # ---- placement on the page ------------------------------------------------------------
@@ -371,6 +372,7 @@ class Placement:
     data: bytes
     index: int
     rect: pymupdf.Rect          # visual page coordinates (points)
+    editing: tuple | None = None  # (nm, spec) of the placed signature being edited
 
 
 class SignatureController:
@@ -389,13 +391,17 @@ class SignatureController:
         return self.window.document
 
     # ---- lifecycle ----------------------------------------------------------
-    def start(self, path: str) -> None:
-        """Choose a signature: next click on a page drops it there."""
+    def start(self, path: str, field: tuple[int, pymupdf.Rect] | None = None) -> None:
+        """Choose a signature: next click on a page drops it there.
+
+        With ``field`` (page index, visual rectangle of a signature field) the signature is
+        fitted into that field right away.
+        """
         self.pending_path = path
         self.placement = None
         from .tools import SIGN
         self.window.select_tool(SIGN)
-        index = self.window.view.current_page
+        index = field[0] if field else self.window.view.current_page
         page = self.document.doc[index]
         with open(path, "rb") as f:
             data = f.read()
@@ -406,17 +412,19 @@ class SignatureController:
         # default spot: bottom right area of the current page
         x0 = max(full.x1 - w - 25 * MM, full.x0)
         y0 = max(full.y1 - h - 40 * MM, full.y0)
-        self.placement = Placement(path, data, index, pymupdf.Rect(x0, y0, x0 + w, y0 + h))
+        rect = pymupdf.Rect(x0, y0, x0 + w, y0 + h)
+        if field:
+            box = pymupdf.Rect(field[1])
+            ratio = min(box.width / max(size.width, 1), box.height / max(size.height, 1))
+            w, h = size.width * ratio, size.height * ratio
+            cx, cy = (box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2
+            rect = pymupdf.Rect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+        self.placement = Placement(path, data, index, rect)
         self._changed()
-
-    def cancel(self) -> bool:
-        if self.placement is None:
-            return False
-        self.placement = None
-        self._changed()
-        return True
 
     def deactivate(self) -> None:
+        if self.placement is not None:
+            self._restore(self.placement)
         self.placement = None
         self._drag = None
         self._changed()
@@ -528,23 +536,58 @@ class SignatureController:
         self._changed()
 
     # ---- stamping -------------------------------------------------------------
+    def edit(self, index: int, nm: str, spec: dict) -> None:
+        """Pick a placed signature up again (move / resize / drop it elsewhere)."""
+        from .annotations import DeleteAnnot
+        from .tools import SIGN
+        page = self.document.doc[index]
+        data = base64.b64decode(spec["data"])
+        rect = pymupdf.Rect(spec["rect"]) * page.rotation_matrix
+        rect.normalize()
+        self.window.select_tool(SIGN)
+        self.window.run_command(DeleteAnnot(index, nm, spec))  # hidden while it is being moved
+        self.pending_path = f"edit:{nm}"
+        self.placement = Placement(self.pending_path, data, index, rect, editing=(nm, spec))
+        self._changed()
+
+    def cancel(self) -> bool:
+        p = self.placement
+        if p is None:
+            return False
+        self.placement = None
+        self._restore(p)
+        self._changed()
+        return True
+
+    def _restore(self, p: Placement) -> None:
+        """Put a signature picked up for editing back where it was (undo of the pick-up)."""
+        from .annotations import DeleteAnnot
+        stack = self.document.history._undo
+        if p.editing and stack and isinstance(stack[-1], DeleteAnnot) and stack[-1].nm == p.editing[0]:
+            self.document.history.undo()
+
     def apply(self) -> None:
         p = self.placement
         if p is None:
             self.window.toast("Cliquez sur la page pour placer la signature")
             return
+        from .annotations import AddAnnot
+        page = self.document.doc[p.index]
+        rect = p.rect * page.derotation_matrix if page.rotation else pymupdf.Rect(p.rect)
+        rect.normalize()
+        spec = {"kind": "signature", "rect": [rect.x0, rect.y0, rect.x1, rect.y1],
+                "data": base64.b64encode(p.data).decode("ascii")}
         try:
-            data = stamp(self.document.to_bytes(), p.index, p.rect, p.data)
+            self.window.run_command(AddAnnot(p.index, spec))
         except Exception as exc:  # noqa: BLE001
             self.window.error("Signature impossible", str(exc))
             return
-        self.window.run_command(ReplaceDocument(data, "Signer"))
         self.placement = None
         self.pending_path = None
         self._changed()
         from .tools import SELECT
         self.window.select_tool(SELECT)
-        self.window.toast("Signature apposée — Ctrl+Z pour annuler")
+        self.window.toast("Signature apposée — double-clic pour la modifier, Ctrl+Z pour annuler")
 
 
 class SignBar(Gtk.Revealer):

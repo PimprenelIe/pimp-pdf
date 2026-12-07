@@ -13,6 +13,7 @@ from typing import Callable, Iterable
 
 import pymupdf
 
+from . import forms
 from .history import History
 
 _ids = itertools.count(1)
@@ -58,6 +59,7 @@ class PdfDocument:
     def __init__(self, doc: pymupdf.Document, path: str | None = None):
         self.id = next(_ids)
         self.doc = doc
+        forms.normalize_radio_appearances(doc)
         self.path = path
         self.names: list[str | None] = read_custom_names(doc)
         # Bumped whenever page content may have changed (render caches key on it).

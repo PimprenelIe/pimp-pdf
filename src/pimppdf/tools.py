@@ -14,13 +14,15 @@ Highlight tool
 
 from __future__ import annotations
 
+import datetime
 import itertools
 
 import pymupdf
-from gi.repository import Gdk, GLib, Graphene, Gtk
+from gi.repository import Adw, Gdk, GLib, Graphene, Gtk
 
-from .annotations import (FONTS, PADDING, AddAnnot, DeleteAnnot, EditAnnot, SetFieldValue,
-                          app_annot_at, moved_spec, text_spec, widget_at, widget_value)
+from . import forms
+from .annotations import (FONTS, PADDING, AddAnnot, DeleteAnnot, EditAnnot, ResetForm, SetFieldValue,
+                          app_annot_at, find_widget, moved_spec, text_spec, widget_at, widget_value)
 
 SELECT, TEXT, HIGHLIGHT, CROP, SIGN = "select", "text", "highlight", "crop", "sign"
 
@@ -35,9 +37,16 @@ CSS_FAMILIES = {"helv": "Helvetica, Arial, 'Liberation Sans', sans-serif",
                 "tiro": "'Times New Roman', Times, 'Liberation Serif', serif",
                 "cour": "'Courier New', Courier, 'Liberation Mono', monospace"}
 
+MOVABLE = ("text", "signature")  # added annotations that can be selected, moved and deleted
 FIELD_CHOICE = (pymupdf.PDF_WIDGET_TYPE_COMBOBOX, pymupdf.PDF_WIDGET_TYPE_LISTBOX)
 FIELD_TOGGLE = (pymupdf.PDF_WIDGET_TYPE_CHECKBOX, pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON)
 _editor_ids = itertools.count(1)
+_NUMBER_CHARS = set("0123456789-.,")
+
+
+def _only_number_chars(editable, text, _length, _position) -> None:
+    if not set(text) <= _NUMBER_CHARS:
+        editable.stop_emission_by_name("insert-text")
 
 
 def _rgba(rgb, alpha=1.0) -> Gdk.RGBA:
@@ -167,6 +176,7 @@ class ToolController:
         self.text_selection: tuple[int, int, int] | None = None  # (page, first word, last word)
         self.editor: InlineEditor | None = None
         self._drag = None   # dict describing the current drag
+        self._hover: dict[int, pymupdf.Point] = {}  # page index -> last pointer position
         self._moved = False
         self._words_cache: dict[tuple, list] = {}
         self._popover: Gtk.Popover | None = None
@@ -212,6 +222,8 @@ class ToolController:
         if bar is None:
             return
         spec = self.selected_spec()
+        if spec and spec.get("kind") != "text":
+            spec = None  # signatures have no text style
         if self.editor:
             bar.load(self.editor.style)
         elif spec:
@@ -297,12 +309,23 @@ class ToolController:
         if kind == "press":
             if self.editor:
                 self.finish_editing()
-            hit = app_annot_at(page, point, kinds=("text",))
+            hit = app_annot_at(page, point, kinds=MOVABLE)
             if n_press == 2 and hit:
                 self._claim(gesture)
-                self.edit_annot(page_widget, index, *hit)
+                if hit[1]["kind"] == "signature":
+                    self.selected = None
+                    self.window.signer.edit(index, *hit)
+                else:
+                    self.edit_annot(page_widget, index, *hit)
                 return
             if n_press != 1:
+                return
+            scroller = self.window.form_layer.scrollable_at(index, point)
+            if scroller and self.window.form_layer.in_bar_zone(page_widget, scroller, y):
+                # the field's own scrollbar: jump there, then follow the drag. The click gesture
+                # must not be claimed, or GTK cancels the drag gesture of the same sequence.
+                self._drag = {"mode": "hscroll", "index": index, "info": scroller}
+                self.window.form_layer.drag_to(page_widget, scroller, x)
                 return
             field = widget_at(page, point)
             if field is not None:
@@ -320,9 +343,11 @@ class ToolController:
                     self.new_text(page_widget, index, point)
             self._refresh_overlays()
             self._notify()
+        elif kind == "drag-begin" and self._drag and self._drag["mode"] == "hscroll":
+            return
         elif kind == "drag-begin":
             self._moved = False
-            hit = app_annot_at(page, point, kinds=("text",))
+            hit = app_annot_at(page, point, kinds=MOVABLE)
             if hit and self.tool in (SELECT, TEXT):
                 self._drag = {"mode": "move", "index": index, "nm": hit[0], "spec": hit[1],
                               "start": point}
@@ -330,6 +355,10 @@ class ToolController:
             elif self.tool == SELECT and widget_at(page, point) is None:
                 start = self._word_at(page, point, tolerance=10)
                 self._drag = {"mode": "text", "index": index, "start": start} if start is not None else None
+        elif kind == "drag-update" and self._drag and self._drag["mode"] == "hscroll":
+            self.window.form_layer.drag_to(page_widget, self._drag["info"], x)
+        elif kind == "drag-end" and self._drag and self._drag["mode"] == "hscroll":
+            self._drag = None
         elif kind == "drag-update" and self._drag and self._drag["index"] == index:
             self._moved = True
             if self._drag["mode"] == "move":
@@ -353,6 +382,19 @@ class ToolController:
             self._refresh_overlays()
             self._notify()
 
+    def field_scroll(self, page_widget, controller, dx: float, dy: float) -> bool:
+        layer = self.window.form_layer
+        shift = bool(controller.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK)
+        delta = dx if abs(dx) > 0 else (dy if shift else 0)
+        if not delta or self.tool in (CROP, SIGN, HIGHLIGHT):
+            return False
+        hover = self._hover.get(page_widget.index)
+        info = layer.scrollable_at(page_widget.index, hover) if hover else None
+        if info is None:
+            return False
+        layer.scroll_by(page_widget, info, delta * 24 / page_widget.scale)
+        return True
+
     @staticmethod
     def _claim(gesture) -> None:
         if gesture is not None:
@@ -363,7 +405,7 @@ class ToolController:
             name = "grabbing"
         elif widget_at(page, point) is not None:
             name = "pointer"
-        elif self.tool in (SELECT, TEXT) and app_annot_at(page, point, kinds=("text",)):
+        elif self.tool in (SELECT, TEXT) and app_annot_at(page, point, kinds=MOVABLE):
             name = "grab"
         elif self.tool == TEXT:
             name = "text"
@@ -371,6 +413,10 @@ class ToolController:
             name = "text" if self._word_at(page, point, tolerance=1) is not None else None
         else:
             name = "text" if self._word_at(page, point, tolerance=2) is not None else "crosshair"
+        self._hover[page_widget.index] = point
+        field = widget_at(page, point)
+        page_widget.set_tooltip_text(str(field.field_value) if field is not None and forms.overflows(field)
+                                     else None)
         current = page_widget.get_cursor()
         if (current.get_name() if current else None) != name:
             page_widget.set_cursor_from_name(name)
@@ -427,7 +473,7 @@ class ToolController:
             self.editor.set_style(**changes)
             return
         spec = self.selected_spec()
-        if spec:
+        if spec and spec.get("kind") == "text":
             index, nm = self.selected
             new = text_spec((spec["rect"][0], spec["rect"][1]), spec["text"],
                             {"font": spec.get("font", "helv"), "fontsize": spec["fontsize"],
@@ -465,6 +511,99 @@ class ToolController:
             prev = key
         return out or None
 
+    def _signature_field(self, page_widget, x, y, index, widget) -> None:
+        """A signature field marks where to sign: offer the saved signatures, fitted into it."""
+        from .signature import SignatureDialog, list_signatures, texture_of
+        if widget.is_signed:
+            self.window.toast("Ce champ est déjà signé")
+            return
+        rect = pymupdf.Rect(widget.rect) * self.document.doc[index].rotation_matrix
+        rect.normalize()
+        field = (index, rect)
+        saved = list_signatures()
+        if not saved:
+            SignatureDialog(self.window, field).present(self.window)
+            return
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                      margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        box.append(Gtk.Label(label="Signer ce champ", xalign=0, css_classes=["heading"]))
+        pop = None
+
+        def pick(_b, path):
+            pop.popdown()
+            self.window.signer.start(path, field)
+
+        def new(_b):
+            pop.popdown()
+            SignatureDialog(self.window, field).present(self.window)
+
+        for path in saved[:6]:
+            try:
+                with open(path, "rb") as f:
+                    texture = texture_of(f.read(), 220)
+            except Exception:  # noqa: BLE001  (unreadable file: skip it)
+                continue
+            button = Gtk.Button(child=Gtk.Picture(paintable=texture, height_request=48, width_request=200,
+                                                  content_fit=Gtk.ContentFit.CONTAIN),
+                                tooltip_text="Placer cette signature", css_classes=["flat"])
+            button.connect("clicked", pick, path)
+            box.append(button)
+        other = Gtk.Button(label="Nouvelle signature…", css_classes=["flat"])
+        other.connect("clicked", new)
+        box.append(other)
+        pop = self._popover_at(page_widget, x, y, box)
+
+    def _button(self, widget) -> None:
+        action = forms.button_action(self.document.doc, widget)
+        if action is None:
+            return
+        kind, arg = action
+        if kind == "reset":
+            self.window.run_command(ResetForm())
+            self.window.toast("Formulaire réinitialisé", undo=True)
+        elif kind == "print":
+            self.window.print()
+        elif kind == "alert":
+            dialog = Adw.AlertDialog(heading="Message du document", body=arg)
+            dialog.add_response("ok", "OK")
+            dialog.present(self.window)
+        elif kind == "submit":
+            self.window.toast("L'envoi de formulaire n'est pas pris en charge")
+
+    # ---- keyboard navigation between fields ------------------------------------------
+    def _tab_order(self) -> list[tuple[int, int]]:
+        """Fillable fields in reading order (page, then rows top to bottom, then left to right)."""
+        order = []
+        for page in self.document.doc:
+            fields = [w for w in page.widgets()
+                      if w.field_type in (pymupdf.PDF_WIDGET_TYPE_TEXT, *FIELD_CHOICE)
+                      and not forms.is_readonly(w)]
+            fields.sort(key=lambda w: (round(w.rect.y0 / 4), w.rect.x0))
+            order += [(page.number, w.xref) for w in fields]
+        return order
+
+    def _open_neighbor(self, index: int, xref: int, step: int) -> None:
+        order = self._tab_order()
+        if (index, xref) not in order:
+            return
+        target_index, target_xref = order[(order.index((index, xref)) + step) % len(order)]
+        page = self.document.doc[target_index]
+        widget = find_widget(page, target_xref)
+        if widget is None or target_index >= len(self.view.pages):
+            return
+        rect = tuple(widget.rect)
+        self.view.reveal_rect(target_index, rect)
+
+        def open_it():
+            page_widget = self.view.pages[target_index]
+            box = page_widget.to_widget(rect)
+            fresh = find_widget(self.document.doc[target_index], target_xref)
+            if fresh is not None:
+                self._field(page_widget, box.get_x() + min(box.get_width() / 2, 90),
+                            box.get_y() + box.get_height() / 2, target_index, fresh)
+            return False
+        GLib.timeout_add(80, open_it)
+
     # ---- popover helper ---------------------------------------------------------
     def _popover_at(self, page_widget, x, y, child: Gtk.Widget) -> Gtk.Popover:
         if self._popover is not None:
@@ -482,6 +621,9 @@ class ToolController:
     # ---- forms -------------------------------------------------------------------
     def _field(self, page_widget, x, y, index, widget) -> None:
         ftype = widget.field_type
+        if forms.is_readonly(widget):
+            self.window.toast("Ce champ est en lecture seule")
+            return
         if ftype in FIELD_TOGGLE:
             current = widget_value(widget)
             if ftype == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON and current:
@@ -489,47 +631,144 @@ class ToolController:
             self.window.run_command(SetFieldValue(index, widget.xref, not current))
             return
         if ftype == pymupdf.PDF_WIDGET_TYPE_SIGNATURE:
-            self.window.toast("Champ de signature : disponible avec le module signature")
+            self._signature_field(page_widget, x, y, index, widget)
             return
         if ftype == pymupdf.PDF_WIDGET_TYPE_BUTTON:
+            self._button(widget)
             return
         xref = widget.xref
+        old_value = widget.field_value or ""
+        if isinstance(old_value, list):
+            old_value = old_value[0] if old_value else ""
+
+        def commit(value: str, pop: Gtk.Popover, step: int = 0) -> None:
+            pop.popdown()
+            if value != old_value:
+                self.window.run_command(SetFieldValue(index, xref, value))
+            if step:  # Tab / Enter: carry on with the next (or previous) field
+                GLib.timeout_add(80, lambda: self._open_neighbor(index, xref, step) or False)
+
+        def tab_keys(apply_step) -> None:
+            def pressed(_c, key, _code, _state):
+                step = 1 if key == Gdk.KEY_Tab else -1 if key == Gdk.KEY_ISO_Left_Tab else 0
+                if step:
+                    apply_step(step)
+                return bool(step)
+            keys = Gtk.EventControllerKey()
+            keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            keys.connect("key-pressed", pressed)
+            box.add_controller(keys)
+
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
                       margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
         title = Gtk.Label(label=widget.field_label or widget.field_name or "Champ", xalign=0)
         title.add_css_class("heading")
         box.append(title)
+
         if ftype in FIELD_CHOICE:
-            choices = [c if isinstance(c, str) else c[1] for c in (widget.choice_values or [])]
-            dropdown = Gtk.DropDown.new_from_strings(choices or [""])
-            if widget.field_value in choices:
-                dropdown.set_selected(choices.index(widget.field_value))
-            box.append(dropdown)
-            get_value = lambda: choices[dropdown.get_selected()] if choices else ""  # noqa: E731
-        elif widget.field_flags & pymupdf.PDF_TX_FIELD_IS_MULTILINE:
+            current = self._choice_editor(box, widget, old_value,
+                                          lambda v, step=0: commit(v, pop, step))
+            tab_keys(lambda step: commit(current(), pop, step))
+            pop = self._popover_at(page_widget, x, y, box)
+            return
+
+        kind = forms.text_kind(widget)
+        multiline = bool(widget.field_flags & forms.FLAG_MULTILINE)
+        # as wide as the field on screen, within comfortable bounds
+        width = int(min(max(widget.rect.width * page_widget.scale, 340), 640))
+        # a long single-line value does not fit an entry: wrap it in a scrollable box
+        if multiline or (kind == "text" and not forms.is_password(widget) and len(old_value) > 40):
             view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
-            view.get_buffer().set_text(widget.field_value or "")
-            box.append(Gtk.ScrolledWindow(child=view, min_content_height=90, min_content_width=280))
-            get_value = lambda: view.get_buffer().get_property("text")  # noqa: E731
+            view.get_buffer().set_text(old_value)
+            enter = Gtk.EventControllerKey()
+            enter.connect("key-pressed", lambda _c, key, _code, state: (
+                key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)
+                and (state & Gdk.ModifierType.CONTROL_MASK if multiline else not state & Gdk.ModifierType.SHIFT_MASK)
+                and (apply(1), True)[1]))
+            view.add_controller(enter)
+            box.append(Gtk.ScrolledWindow(
+                child=view, min_content_height=110, width_request=width, overlay_scrolling=False,
+                hscrollbar_policy=Gtk.PolicyType.NEVER, vscrollbar_policy=Gtk.PolicyType.ALWAYS))
+            get_value = lambda: (view.get_buffer().get_property("text")  # noqa: E731
+                                 if multiline else view.get_buffer().get_property("text").replace("\n", " "))
+            entry = None
         else:
-            entry = Gtk.Entry(text=widget.field_value or "", width_chars=28)
+            entry = Gtk.Entry(text=old_value.rstrip("% ") if kind == "percent" else old_value, width_request=width, visibility=not forms.is_password(widget),
+                              hexpand=True, placeholder_text="0 %" if kind == "percent" else None)
             if widget.text_maxlen:
                 entry.set_max_length(widget.text_maxlen)
-            box.append(entry)
+            if kind in ("number", "percent"):
+                entry.set_input_purpose(Gtk.InputPurpose.NUMBER)
+                entry.get_delegate().connect("insert-text", _only_number_chars)
+            if kind == "percent":
+                row = Gtk.Box(spacing=6)
+                row.append(entry)
+                row.append(Gtk.Label(label="%", css_classes=["heading"]))
+                box.append(row)
+            else:
+                box.append(entry)
             get_value = entry.get_text
-            entry.connect("activate", lambda *_: apply())
+            if kind == "date":
+                self._date_picker(box, entry, forms.date_format(widget))
         buttons = Gtk.Box(spacing=6, halign=Gtk.Align.END)
         ok = Gtk.Button(label="Valider", css_classes=["suggested-action"])
         buttons.append(ok)
         box.append(buttons)
         pop = self._popover_at(page_widget, x, y, box)
 
-        def apply(*_):
-            value = get_value()
-            pop.popdown()
-            if value != (widget.field_value or ""):
-                self.window.run_command(SetFieldValue(index, xref, value))
-        ok.connect("clicked", apply)
+        def apply(step=0):
+            try:
+                value = forms.normalize_text(widget, get_value()) if entry else get_value()
+            except ValueError as err:
+                self.window.toast(str(err))
+                return
+            commit(value, pop, step if isinstance(step, int) else 0)
+        ok.connect("clicked", lambda *_: apply())
+        tab_keys(apply)
+        if entry:
+            entry.connect("activate", lambda *_: apply(1))
+            entry.grab_focus()
+
+    @staticmethod
+    def _choice_editor(box: Gtk.Box, widget, current: str, on_pick):
+        """A list of the options: one click picks (and closes); editable combos also take free text."""
+        options = forms.choice_options(widget)
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        for option in options:
+            row = Gtk.ListBoxRow()
+            label = Gtk.Label(label=option or " ", xalign=0, margin_top=6, margin_bottom=6,
+                              margin_start=10, margin_end=10)
+            if option == current:
+                label.add_css_class("accent")
+                label.set_label(f"✓ {option}")
+            row.set_child(label)
+            row.option = option
+            listbox.append(row)
+        listbox.connect("row-activated", lambda _l, row: on_pick(row.option))
+        text = None
+        scroller = Gtk.ScrolledWindow(child=listbox, propagate_natural_height=True, max_content_height=240,
+                                      min_content_width=220, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        box.append(scroller)
+        if forms.is_editable_choice(widget):
+            entry = Gtk.Entry(text=current, placeholder_text="Ou saisir une valeur")
+            entry.connect("activate", lambda e: on_pick(e.get_text(), 1))
+            box.append(entry)
+            text = entry
+        return text.get_text if text else (lambda: current)
+
+    @staticmethod
+    def _date_picker(box: Gtk.Box, entry: Gtk.Entry, pattern: str) -> None:
+        """A calendar that fills the entry in the field's own date layout."""
+        calendar = Gtk.Calendar()
+        day = forms.parse_date(entry.get_text(), pattern)
+        if day:
+            calendar.select_day(GLib.DateTime.new_local(day.year, day.month, day.day, 0, 0, 0))
+
+        def picked(cal):
+            d = cal.get_date()
+            entry.set_text(datetime.date(d.get_year(), d.get_month(), d.get_day_of_month()).strftime(pattern))
+        calendar.connect("day-selected", picked)
+        box.append(calendar)
 
     # ---- words ---------------------------------------------------------------------
     def _words(self, page) -> list:

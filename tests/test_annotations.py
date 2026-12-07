@@ -86,3 +86,29 @@ def test_form_fill_undo(tmp_path):
     d.save(str(tmp_path / "f.pdf"))
     values = {w.field_name: w.field_value for w in pymupdf.open(str(tmp_path / "f.pdf"))[0].widgets()}
     assert values["nom"] == "Nicolas" and values["ok"] not in ("Off", False)
+
+
+def test_signature_annotation_is_editable_and_undoable():
+    import base64
+    sheet = pymupdf.open()
+    sheet.new_page(width=200, height=60).insert_text((10, 40), "Moi", fontsize=30)
+    spec = {"kind": "signature", "rect": [100, 100, 300, 160],
+            "data": base64.b64encode(sheet.tobytes()).decode("ascii")}
+    d = PdfDocument.from_bytes(make_pdf(1))
+    add = AddAnnot(0, spec)
+    d.history.push(add)
+    hit = app_annot_at(d.doc[0], pymupdf.Point(150, 130), kinds=("signature",))
+    assert hit and hit[0] == add.nm and hit[1]["kind"] == "signature"
+    assert d.doc[0].get_pixmap(clip=pymupdf.Rect(100, 100, 300, 160)).samples != \
+        make_blank(d).samples  # the stamp is really drawn
+    moved = dict(spec, rect=[120, 120, 320, 180])
+    d.history.push(EditAnnot(0, add.nm, spec, moved, "Déplacer"))
+    assert app_annot_at(d.doc[0], pymupdf.Point(150, 130), kinds=("signature",)) is not None
+    d.history.undo()
+    d.history.undo()
+    assert len(list(d.doc[0].annots())) == 0
+
+
+def make_blank(document):
+    other = PdfDocument.from_bytes(make_pdf(1))
+    return other.doc[0].get_pixmap(clip=pymupdf.Rect(100, 100, 300, 160))
