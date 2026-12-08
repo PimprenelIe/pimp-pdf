@@ -91,10 +91,15 @@ class TranscribePanel(Gtk.Box):
         bar.append(copy)
         self.apply_button = Gtk.Button(icon_name="document-edit-symbolic", sensitive=False,
                                        tooltip_text="Appliquer mes corrections au PDF "
-                                                    "(mode « Page courante »)",
+                                                    "(mode « Page courante ») - bêta : "
+                                                    "fonction en cours d'amélioration",
                                        css_classes=["flat"])
         self.apply_button.connect("clicked", self._apply_to_pdf)
-        bar.append(self.apply_button)
+        apply_overlay = Gtk.Overlay(child=self.apply_button)
+        apply_overlay.add_overlay(Gtk.Label(label="bêta", css_classes=["beta-badge"],
+                                            halign=Gtk.Align.END, valign=Gtk.Align.END,
+                                            can_target=False))
+        bar.append(apply_overlay)
         self.detach_button = Gtk.Button(css_classes=["flat"])
         self.detach_button.connect("clicked", self._on_detach_clicked)
         bar.append(self.detach_button)

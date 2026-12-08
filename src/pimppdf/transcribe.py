@@ -111,7 +111,48 @@ def _extract(page: pymupdf.Page, tables: bool = True) -> list[Block]:
             block.bbox = (min(r[0] for r in xs), min(r[1] for r in xs),
                           max(r[2] for r in xs), max(r[3] for r in xs))
             blocks.append(block)
+    blocks = _merge_row_fragments(blocks)
     return _with_tables(page, blocks) if tables else blocks
+
+
+def _merge_row_fragments(blocks: list[Block]) -> list[Block]:
+    """Put a lone line back into the block that continues it on the same row.
+
+    Text rewritten by an edit is a separate text object, hence a block of its own, even
+    though it sits right before the rest of its original line.
+    """
+    def box(lines):
+        xs = [l.bbox for l in lines]
+        return (min(r[0] for r in xs), min(r[1] for r in xs),
+                max(r[2] for r in xs), max(r[3] for r in xs))
+
+    merged = list(blocks)
+    for orphan in blocks:
+        if len(orphan.lines) != 1 or orphan.table_md:
+            continue
+        line = orphan.lines[0]
+        height = line.bbox[3] - line.bbox[1]
+        best = None
+        for other in merged:
+            if other is orphan or other.table_md:
+                continue
+            for n, cand in enumerate(other.lines):
+                overlap = min(line.bbox[3], cand.bbox[3]) - max(line.bbox[1], cand.bbox[1])
+                if overlap < 0.6 * height:
+                    continue
+                gap = cand.bbox[0] - line.bbox[2] if line.bbox[0] <= cand.bbox[0] \
+                    else line.bbox[0] - cand.bbox[2]
+                # a line starting mid-row, right of lines of its own block, continues the row
+                indented = any(o.bbox[0] < cand.bbox[0] - height for o in other.lines)
+                if gap <= (8 if indented else 1.5) * height and (best is None or gap < best[0]):
+                    best = (gap, other, n, line.bbox[0] <= cand.bbox[0])
+        if best is None:
+            continue
+        _gap, other, n, before = best
+        other.lines.insert(n if before else n + 1, line)
+        other.bbox = box(other.lines)
+        merged.remove(orphan)
+    return merged
 
 
 def _with_tables(page: pymupdf.Page, blocks: list[Block]) -> list[Block]:

@@ -25,3 +25,13 @@
   background-color: white;
   border-radius: 6px;
 }
+
+/* "bêta" badge on features still being worked on */
+.beta-badge {
+  font-size: 0.6em;
+  font-weight: bold;
+  padding: 0 4px;
+  border-radius: 6px;
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
