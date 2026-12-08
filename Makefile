@@ -13,6 +13,7 @@ VERSION_FILE := src/pimppdf/VERSION
 METAINFO     := data/$(APP_ID).metainfo.xml
 MANIFEST     := build-aux/flatpak/$(APP_ID).yml
 FLATHUB      := https://dl.flathub.org/repo/flathub.flatpakrepo
+OUT          := package
 
 VERSION     := $(shell cat $(VERSION_FILE))
 DEB_VERSION := $(shell dpkg-parsechangelog -S Version)
@@ -32,8 +33,9 @@ help:
 	echo "  make release BUMP=major|minor|patch NOTES=\"...\"  bump, source, deb, flatpak, envoi PPA, push"
 	echo "  make bump-minor NOTES=\"...\"   VERSION + metainfo + debian/changelog, commit et tag"
 	echo "  make source                    paquet source signé pour Launchpad (debuild -S)"
-	echo "  make deb                       .deb local dans le dossier parent"
+	echo "  make deb                       .deb local"
 	echo "  make flatpak                   $(PKG)-$(VERSION)-x86_64.flatpak"
+	echo "  (tous les paquets vont dans $(OUT)/, ignoré par git)"
 	echo "  make upload                    envoi sur $(PPA) (demande confirmation)"
 	echo "  make push                      git push du commit et du tag (demande confirmation)"
 	echo "  make ppa-retry [NOTES=...]     ~ppaN+1 si Launchpad a refusé ou raté la compilation"
@@ -74,20 +76,26 @@ ppa-retry:
 	git commit -q -am "chore: paquet $$NEW"
 	echo "debian/changelog passé en $$NEW. Lancer : make source upload"
 
+# dpkg-buildpackage écrit toujours dans le dossier parent : on rapatrie dans $(OUT)/.
 source:
 	debuild -S
+	mkdir -p $(OUT)
+	mv ../$(PKG)_$(DEB_VERSION).dsc ../$(PKG)_$(DEB_VERSION).tar.* ../$(PKG)_$(DEB_VERSION)_source.* $(OUT)/
 
 deb:
 	dpkg-buildpackage -us -uc -b
-	cp ../$(PKG)_$(DEB_VERSION)_all.deb ../$(PKG)_$(VERSION)_all.deb
-	echo "-> ../$(PKG)_$(VERSION)_all.deb"
+	mkdir -p $(OUT)
+	mv ../$(PKG)_$(DEB_VERSION)_all.deb ../$(PKG)_$(DEB_VERSION)_*.buildinfo ../$(PKG)_$(DEB_VERSION)_*.changes $(OUT)/
+	cp $(OUT)/$(PKG)_$(DEB_VERSION)_all.deb $(OUT)/$(PKG)_$(VERSION)_all.deb
+	echo "-> $(OUT)/$(PKG)_$(VERSION)_all.deb"
 
 flatpak:
 	flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=repo build-flatpak $(MANIFEST)
-	flatpak build-bundle repo $(PKG)-$(VERSION)-x86_64.flatpak $(APP_ID) --runtime-repo=$(FLATHUB)
+	mkdir -p $(OUT)
+	flatpak build-bundle repo $(OUT)/$(PKG)-$(VERSION)-x86_64.flatpak $(APP_ID) --runtime-repo=$(FLATHUB)
 
 upload:
-	@CHANGES=../$(PKG)_$(DEB_VERSION)_source.changes
+	@CHANGES=$(OUT)/$(PKG)_$(DEB_VERSION)_source.changes
 	test -f "$$CHANGES" || { echo "$$CHANGES introuvable : lancer make source."; exit 1; }
 	read -rp "Envoyer $$CHANGES vers $(PPA) ? [o/N] " r
 	[[ $$r == [oO] ]] || { echo "Envoi annulé."; exit 1; }
@@ -105,4 +113,4 @@ release:
 	$(MAKE) --no-print-directory source deb flatpak
 	$(MAKE) --no-print-directory upload
 	$(MAKE) --no-print-directory push
-	echo "Reste à faire : release GitHub v$$(cat $(VERSION_FILE)) avec le .flatpak et ../$(PKG)_$$(cat $(VERSION_FILE))_all.deb"
+	echo "Reste à faire : release GitHub v$$(cat $(VERSION_FILE)) avec le .flatpak et le .deb de $(OUT)/"

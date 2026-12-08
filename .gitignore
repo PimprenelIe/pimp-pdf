@@ -17,3 +17,6 @@ __pycache__/
 /build-flatpak/
 *.flatpak
 /debian/debhelper-build-stamp
+
+# Paquets produits par le Makefile
+/package/

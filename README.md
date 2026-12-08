@@ -99,7 +99,8 @@ make release BUMP=minor NOTES="Ce qui change dans cette version"
 
 1. `bump-minor` (ou `major`, `patch`) : met à jour `VERSION`, ajoute l'entrée dans le metainfo et dans
    `debian/changelog` (`dch`), puis crée le commit et le tag `vX.Y.Z`.
-2. `source`, `deb`, `flatpak` : paquet source signé pour Launchpad, `.deb` et `.flatpak` locaux.
+2. `source`, `deb`, `flatpak` : paquet source signé pour Launchpad, `.deb` et `.flatpak`, tous rangés
+   dans `package/` (ignoré par git).
 3. `upload` : envoi sur le PPA (`dput`), après confirmation.
 4. `push` : `git push --follow-tags`, après confirmation.
 5. À faire à la main : *Releases → Draft a new release* sur GitHub avec le tag, le `.flatpak` et le `.deb`.
