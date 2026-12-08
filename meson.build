@@ -1,5 +1,5 @@
 project('pimp-pdf',
-  version: '0.1.0',
+  version: files('src/pimppdf/VERSION'),
   license: 'AGPL-3.0-or-later',
   meson_version: '>= 1.0.0',
 )

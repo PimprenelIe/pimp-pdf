@@ -91,26 +91,20 @@ Certification numérique (signature PAdES) : nécessite pyHanko, absent des dép
 
 ### Publier une version
 
-1. Compiler en exportant dans un dépôt local (`repo/`, ignoré par git) :
+La version est dans `src/pimppdf/VERSION` (lue par meson et par l'application). Le `Makefile` enchaîne tout :
 
-   ```bash
-   flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=repo build-flatpak build-aux/flatpak/io.github.PimprenelIe.PimpPdf.yml
-   ```
+```bash
+make release BUMP=minor NOTES="Ce qui change dans cette version"
+```
 
-2. Emballer le fichier à distribuer (les fichiers `*.flatpak` sont ignorés par git) :
+1. `bump-minor` (ou `major`, `patch`) : met à jour `VERSION`, ajoute l'entrée dans le metainfo et dans
+   `debian/changelog` (`dch`), puis crée le commit et le tag `vX.Y.Z`.
+2. `source`, `deb`, `flatpak` : paquet source signé pour Launchpad, `.deb` et `.flatpak` locaux.
+3. `upload` : envoi sur le PPA (`dput`), après confirmation.
+4. `push` : `git push --follow-tags`, après confirmation.
+5. À faire à la main : *Releases → Draft a new release* sur GitHub avec le tag, le `.flatpak` et le `.deb`.
 
-   ```bash
-   flatpak build-bundle repo pimp-pdf-0.1.0-x86_64.flatpak io.github.PimprenelIe.PimpPdf --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
-   ```
-
-3. Paquet Debian (le `.deb` est créé dans le dossier parent) :
-
-   ```bash
-   dpkg-buildpackage -us -uc -b
-   cp ../pimp-pdf_0.1.0~ppa1_all.deb ../pimp-pdf_0.1.0_all.deb
-   ```
-
-4. Sur GitHub : *Releases → Draft a new release*, tag `v0.1.0`, joindre le fichier `.flatpak` et le
-   `.deb`, publier.
+Chaque étape existe aussi seule (`make help`). Si Launchpad refuse l'envoi ou rate la compilation :
+`make ppa-retry` puis `make source upload` (le numéro `~ppaN` augmente, la version reste la même).
 
 Licence : AGPL-3.0-or-later — © 2026 Nicolas VINCENT
